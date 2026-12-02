@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>WideSeek · 面向 AI Agent 的全网自主搜索与深度解析引擎</title>
+<link rel="stylesheet" href="/ui/style.css" />
+</head>
+<body>
+<div class="ambient-bg" aria-hidden="true">
+  <div class="ambient-orb orb-1"></div>
+  <div class="ambient-orb orb-2"></div>
+  <div class="ambient-grid"></div>
+</div>
+
+<div class="app-shell">
+  <!-- Left Rail Sidebar -->
+  <aside id="sidebar" class="sidebar">
+    <div class="sb-top">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32" fill="none">
+            <rect x="1" y="1" width="30" height="30" rx="9" fill="url(#wsGrad)" fill-opacity="0.16" stroke="url(#wsGrad)" stroke-width="1.4"/>
+            <circle cx="16" cy="16" r="7.5" stroke="url(#wsGrad)" stroke-width="1.6" stroke-dasharray="3 2.5"/>
+            <path d="M16 6.5V11M16 21V25.5M6.5 16H11M21 16H25.5" stroke="url(#wsGrad)" stroke-width="1.6" stroke-linecap="round"/>
+            <circle cx="16" cy="16" r="2.6" fill="url(#wsGrad)"/>
+            <defs>
+              <linearGradient id="wsGrad" x1="2" y1="2" x2="30" y2="30" gradientUnits="userSpaceOnUse">
+                <stop stop-color="#38BDF8"/>
+                <stop offset="1" stop-color="#818CF8"/>
+              </linearGradient>
+            </defs>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <div class="brand-name">WideSeek <span class="brand-ver">v0.5</span></div>
+          <div class="brand-sub">Autonomous Web Search</div>
+        </div>
+      </div>
+
+      <button id="newChatBtn" class="btn-new-chat" type="button">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+        <span>新建探索对话</span>
+      </button>
+    </div>
+
+    <nav class="sb-nav" aria-label="主导航">
+      <button id="tabAgent" class="nav-item active" data-view="agent" type="button">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 3a14.5 14.5 0 0 0 0 18 14.5 14.5 0 0 0 0-18"/><path d="M3 12h18"/></svg>
+        <span>AI 自主搜索对话</span>
+      </button>
+      <button id="tabExplore" class="nav-item" data-view="explore" type="button">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+        <span>API 原始检索台</span>
+      </button>
+    </nav>
+
+    <div class="sb-section-label">最近对话</div>
+    <div id="sessionList" class="session-list"></div>
+
+    <div class="sb-foot">
+      <div id="modelStatus" class="status-pill">
+        <span class="pulse-dot"></span>
+        <span id="modelStatusText">检测引擎状态…</span>
+      </div>
+      <button id="openDevBtn" class="btn-glass btn-full" type="button">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+        <span>接入其他 Agent (MCP / API)</span>
+      </button>
+      <div class="sb-links">
+        <a href="/docs" target="_blank" rel="noopener">OpenAPI</a>
+        <a href="/providers" target="_blank" rel="noopener">搜索引擎</a>
+        <a href="/stats" target="_blank" rel="noopener">系统状态</a>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Main Workspace -->
+  <div class="workspace">
+    <header class="topbar">
+      <div class="topbar-left">
+        <button id="toggleSbBtn" class="icon-btn" title="展开/收起侧栏" type="button">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <span id="viewTitle" class="topbar-title">AI 自主搜索</span>
+        <span id="keyIndicator" class="chip-accent hidden">Client Key</span>
+      </div>
+      <div class="topbar-right">
+        <select id="agentModel" class="model-select hidden" title="切换推理模型"></select>
+        <button id="themeToggleBtn" class="icon-btn" title="切换深色/浅色模式" type="button">
+          <svg id="themeIcon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+        </button>
+        <button id="openDevTopBtn" class="btn-outline" type="button">
+          <span>MCP / API 接入</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- VIEW 1: Autonomous Conversational Search Agent (Zero Restrictions!) -->
+    <section id="agentView" class="view-pane is-empty">
+      <div id="chatScroll" class="chat-scroll">
+        <!-- Editorial Tech Hero (Empty State) -->
+        <div id="agentHero" class="agent-hero">
+          <div class="hero-pill">
+            <span class="pulse-dot"></span>
+            <span>Global + Domestic Open Web · Autonomous Tool-Calling Agent</span>
+          </div>
+          <h1 class="hero-title">全网自主检索与深度解析</h1>
+          <p class="hero-sub">直接说出你的问题或任务——Agent 会自主规划多步搜索、切换中英文视角、打开原网页提取结构化数据与图片，无需手动限定类目或来源。</p>
+          <div class="cap-strip">
+            <span class="cap-tag">多步自主规划</span>
+            <span class="cap-tag">全球 + 国内免费多源</span>
+            <span class="cap-tag">原网页 / PDF / SPA 解析</span>
+            <span class="cap-tag">标准 MCP / OpenAI 协议</span>
+          </div>
+        </div>
+
+        <!-- Conversation Stream -->
+        <div id="chatStream" class="chat-stream"></div>
+      </div>
+
+      <!-- Clean Unrestricted Floating Composer -->
+      <div class="composer-wrap">
+        <form id="agentForm" class="composer">
+          <textarea id="agentInput" rows="2" placeholder="问任何问题、查最新动态、对比技术方案，或直接贴入网址让 Agent 深入解析…"></textarea>
+          <div class="composer-foot">
+            <div class="composer-hint">
+              <span>Agent 自动决策搜索策略与深度阅读</span>
+              <span class="kbd-hint">Enter 发送 · Shift+Enter 换行</span>
+            </div>
+            <div class="composer-actions">
+              <button type="button" id="stopBtn" class="btn-stop hidden">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2.5"/></svg>
+                <span>停止</span>
+              </button>
+              <button type="submit" id="sendBtn" class="btn-send" title="发送">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
+              </button>
+            </div>
+          </div>
+        </form>
+
+        <!-- Clean Open-Ended Inspiration Chips (only visible on empty state) -->
+        <div id="starterGrid" class="starter-grid">
+          <button class="starter-card" type="button" data-q="调研当前主流开源大模型推理引擎（vLLM、SGLang、TensorRT-LLM）的最新架构差异与适用场景，用对比表格总结并附官方仓库和论文链接">
+            <div class="sc-title">开源大模型推理引擎深度对比</div>
+            <div class="sc-desc">多源检索 GitHub / 论文 / 技术文档并自动整理对比表</div>
+          </button>
+          <button class="starter-card" type="button" data-q="梳理近期全球 AI Agent 与 MCP 协议生态最重要的新进展、代表性开源项目与工程实践">
+            <div class="sc-title">追踪全球 AI Agent 与 MCP 最新动态</div>
+            <div class="sc-desc">聚合国内外实时资讯与社区讨论，交叉验证关键事实</div>
+          </button>
+          <button class="starter-card" type="button" data-q="查找 Python 3.13 正式版的核心新特性（如 Free-Threaded GIL-free 与实验性 JIT），打开官方文档核实细节并给出示例">
+            <div class="sc-title">精准查阅官方文档并提取技术细节</div>
+            <div class="sc-desc">自动定位官方页面并调用网页阅读器解析正文与示例</div>
+          </button>
+          <button class="starter-card" type="button" data-q="帮我查一下小米 SU7 Ultra 最新的量产配置、实测数据与媒体评测，并附上实拍图片和视频评测链接">
+            <div class="sc-title">多模态全网信息与图文视频聚合</div>
+            <div class="sc-desc">同步检索实时新闻、实拍图片与评测视频并结构化呈现</div>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 2: Raw Search API Console (For Engineers / Agent Builders) -->
+    <section id="exploreView" class="view-pane hidden">
+      <div class="explore-container">
+        <div class="explore-head">
+          <h2>Agent 底层检索 API 调试台</h2>
+          <p class="dim">直接调试 <code>POST /v1/search</code> 原始多源召回、相关性分级重排、媒体提取与子页面抓取，验证提供给第三方 Agent 的底层返回质量。</p>
+          <form id="exploreForm" class="explore-bar">
+            <input id="exQuery" placeholder="输入任意检索词，测试全球 + 国内多源联合召回效果…" />
+            <button type="submit" id="exGo" class="btn-primary">执行检索</button>
+          </form>
+          <div class="explore-controls">
+            <label>模式
+              <select id="exMode">
+                <option value="auto">auto (全源融合 + 分级重排)</option>
+                <option value="fast">fast (极速)</option>
+                <option value="keyword">keyword (仅实时公网)</option>
+                <option value="neural">neural (仅本地索引)</option>
+              </select>
+            </label>
+            <label>限定域名 <input id="exSite" placeholder="可选，如 github.com" size="16" /></label>
+            <label>子页下钻
+              <select id="exSubpages">
+                <option value="0">关闭</option>
+                <option value="2">前 2 个子页</option>
+                <option value="4">前 4 个子页</option>
+              </select>
+            </label>
+            <label class="chk"><input type="checkbox" id="exFulltext" /> 提取正文</label>
+            <label class="chk"><input type="checkbox" id="exDebug" checked /> 调试耗时</label>
+          </div>
+        </div>
+        <div id="exMeta" class="meta hidden"></div>
+        <div id="exResults" class="results"></div>
+      </div>
+    </section>
+  </div>
+</div>
+
+<!-- Slide-Over Drawer: Webpage Deep Inspector -->
+<div id="drillBackdrop" class="drawer-backdrop hidden"></div>
+<aside id="drillDrawer" class="drill-drawer hidden">
+  <div class="dd-head">
+    <div class="dd-nav">
+      <button id="ddBackBtn" class="btn-glass btn-sm hidden" type="button">← 返回</button>
+      <span class="dd-title-tag">原网页深度解析</span>
+    </div>
+    <button id="ddCloseBtn" class="icon-btn" type="button">✕</button>
+  </div>
+  <div id="ddBody" class="dd-body"></div>
+</aside>
+
+<!-- Fullscreen Image Lightbox -->
+<div id="lightbox" class="lightbox hidden">
+  <button id="lbClose" class="lightbox-close" type="button" aria-label="关闭预览">✕</button>
+  <img id="lbImg" src="" alt="" />
+  <div id="lbCaption" class="lightbox-caption"></div>
+</div>
+
+<!-- Modal: Agent & Developer Integration (MCP / OpenAI SDK / REST API) -->
+<div id="devModal" class="modal-backdrop hidden">
+  <div class="modal-card">
+    <div class="modal-head">
+      <div>
+        <h3>为你的 AI Agent 接入 WideSeek</h3>
+        <div class="dim">100% 零收费 API Key 自托管 · 全球+国内多源检索 · 标准 MCP / OpenAI / REST 协议</div>
+      </div>
+      <button id="closeDevBtn" class="icon-btn" type="button">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="dev-key-box">
+        <label>客户端访问密钥（仅当服务端开启 <code>WIDESEEK_AUTH_REQUIRED=true</code> 时需要）：</label>
+        <div class="dev-key-row">
+          <input id="clientKeyInput" type="password" placeholder="wsk_xxxxxxxxxxxxxxxx（本地体验留空即可）" />
+          <button id="saveKeyBtn" class="btn-primary btn-sm" type="button">保存</button>
+        </div>
+      </div>
+
+      <div class="dev-section">
+        <div class="dev-sec-head">
+          <h4>1. MCP 接入（推荐：Cursor / Claude / Antigravity / OpenClaw 等 Agent 自主调用）</h4>
+          <button class="btn-copy" data-copy="mcpSnippet" type="button">复制</button>
+        </div>
+        <pre class="code-block"><code id="mcpSnippet"></code></pre>
+      </div>
+
+      <div class="dev-section">
+        <div class="dev-sec-head">
+          <h4>2. OpenAI SDK 无缝对话接入（<code>/v1/chat/completions</code>，内置自主多步搜索 Agent）</h4>
+          <button class="btn-copy" data-copy="openaiSnippet" type="button">复制</button>
+        </div>
+        <pre class="code-block"><code id="openaiSnippet"></code></pre>
+      </div>
+
+      <div class="dev-section">
+        <div class="dev-sec-head">
+          <h4>3. 标准 REST API（<code>/v1/search</code> 检索 + <code>/v1/drilldown</code> 网页深度解析）</h4>
+          <button class="btn-copy" data-copy="curlSnippet" type="button">复制</button>
+        </div>
+        <pre class="code-block"><code id="curlSnippet"></code></pre>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="/ui/app.js"></script>
+</body>
+</html>

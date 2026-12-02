@@ -1,0 +1,24 @@
+{"query": "python asyncio 官方文档", "relevant_urls": ["https://docs.python.org/zh-cn/3/library/asyncio.html", "https://docs.python.org/3/library/asyncio.html"], "category": "documentation", "notes": "exact official docs; zh-cn preferred"}
+{"query": "Attention Is All You Need 论文", "relevant_urls": ["https://arxiv.org/abs/1706.03762"], "category": "research paper"}
+{"query": "大模型推理 KV Cache 优化 PagedAttention", "relevant_urls": ["https://arxiv.org/abs/2309.06180"], "preferred_domains": ["arxiv.org", "zhuanlan.zhihu.com", "juejin.cn", "cloud.tencent.com"], "category": "research paper"}
+{"query": "rust web 框架 推荐", "relevant_urls": ["https://github.com/actix/actix-web", "https://github.com/tokio-rs/axum", "https://github.com/SergioBenitez/Rocket", "https://rocket.rs/"], "category": "github"}
+{"query": "vLLM 推理框架 github", "relevant_urls": ["https://github.com/vllm-project/vllm"], "category": "github"}
+{"query": "什么是 RAG 检索增强生成", "relevant_urls": ["https://arxiv.org/abs/2005.11401"], "preferred_domains": ["zhuanlan.zhihu.com", "arxiv.org", "juejin.cn", "cloud.tencent.com", "cnblogs.com"]}
+{"query": "fastapi 中文 教程", "relevant_urls": ["https://fastapi.tiangolo.com/zh/", "https://fastapi.tiangolo.com/tutorial/"], "category": "documentation"}
+{"query": "docker compose 安装", "relevant_urls": ["https://docs.docker.com/compose/install/", "https://docs.docker.com/compose/"], "category": "documentation"}
+{"query": "如何用 Python 读取 Excel 文件", "relevant_urls": ["https://pandas.pydata.org/docs/reference/api/pandas.read_excel.html", "https://openpyxl.readthedocs.io/en/stable/", "https://xlsxwriter.readthedocs.io/"], "category": "documentation"}
+{"query": "linux 查看端口占用", "preferred_domains": ["cnblogs.com", "runoob.com", "linux.cn", "linuxize.com", "digitalocean.com", "server-world.org", "serverfault.com", "stackoverflow.com"], "category": "qa"}
+{"query": "字节跳动 公司简介", "relevant_urls": ["https://www.bytedance.com/zh/", "https://www.bytedance.com/"], "category": "company"}
+{"query": "OpenAI GPT-4 Technical Report", "relevant_urls": ["https://arxiv.org/abs/2303.08774"], "category": "research paper"}
+{"query": "how to learn rust programming language", "relevant_urls": ["https://www.rust-lang.org/learn", "https://doc.rust-lang.org/book/", "https://rust-book.cs.brown.edu/"], "language": "en"}
+{"query": "MTEB embedding benchmark leaderboard", "relevant_urls": ["https://github.com/embeddings-benchmark/mteb", "https://huggingface.co/spaces/mteb/leaderboard"], "category": "github"}
+{"query": "向量数据库 对比 选型", "preferred_domains": ["zhuanlan.zhihu.com", "juejin.cn", "cloud.tencent.com", "csdn.net", "cnblogs.com", "qdrant.tech", "milvus.io", "zhuanlan.zhihu.com"]}
+{"query": "Qwen2.5 开源模型 huggingface", "relevant_urls": ["https://huggingface.co/Qwen/Qwen2.5-7B-Instruct", "https://huggingface.co/Qwen"], "category": "github"}
+{"query": "Transformer 结构详解 图解", "preferred_domains": ["zhuanlan.zhihu.com", "juejin.cn", "cloud.tencent.com", "arxiv.org", "jalammar.github.io", "csdn.net"]}
+{"query": "Common Crawl 数据集 介绍", "relevant_urls": ["https://commoncrawl.org/", "https://commoncrawl.org/overview"], "category": "dataset"}
+{"query": "小米 SU7 最新消息", "preferred_domains": ["mi.com", "xiaomi.com", "ithome.com", "36kr.com", "weibo.com", "thepaper.cn", "yiche.com", "autohome.com.cn"], "category": "news"}
+{"query": "vector database benchmark comparison", "relevant_urls": ["https://github.com/erikbern/ann-benchmarks", "https://qdrant.tech/benchmarks/"], "language": "en"}
+{"query": "糖尿病 饮食 注意事项", "preferred_domains": ["who.int", "nih.gov", "mayoclinic.org", "chinacdc.cn", "nhc.gov.cn", "39.net", "familydoctor.com.cn", "youlai.cn", "health.baidu.com", "zhuanlan.zhihu.com", "dian-hospital.com", "xdfr.com"], "category": "qa"}
+{"query": "pandas merge 用法", "relevant_urls": ["https://pandas.pydata.org/docs/reference/api/pandas.DataFrame.merge.html", "https://pandas.pydata.org/pandas-docs/stable/reference/api/pandas.DataFrame.merge.html", "https://pandas.pydata.org/docs/user_guide/merging.html", "https://pandas.pydata.org/pandas-docs/stable/user_guide/merging.html"], "category": "documentation"}
+{"query": "HN 上关于 Arc browser 的讨论", "preferred_domains": ["news.ycombinator.com"], "category": "social"}
+{"query": "stable diffusion webui github", "relevant_urls": ["https://github.com/AUTOMATIC1111/stable-diffusion-webui", "https://github.com/comfyanonymous/ComfyUI"], "category": "github"}

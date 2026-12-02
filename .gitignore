@@ -1,0 +1,20 @@
+# runtime data
+data/
+!data/.gitkeep
+logs/
+*.log
+# vendored SearXNG (setup script clones it)
+third_party/
+# python
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+build/
+dist/
+# env
+.env
+config/searxng/settings.local.yml
+data/
+.pytest_cache/

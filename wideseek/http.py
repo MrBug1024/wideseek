@@ -1,0 +1,118 @@
+"""Shared async HTTP client with polite defaults, retries and a small JSON helper."""
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import Any
+
+import httpx
+from tenacity import AsyncRetrying, retry_if_exception, stop_after_attempt, wait_exponential
+
+from .config import get_settings
+
+log = logging.getLogger("wideseek.http")
+_client: httpx.AsyncClient | None = None
+_lock = asyncio.Lock()
+
+
+def _retryable(exc: BaseException) -> bool:
+    if isinstance(exc, httpx.TransportError):
+        return True
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code in (408, 425, 429, 500, 502, 503, 504)
+    return False
+
+
+async def get_client() -> httpx.AsyncClient:
+    global _client
+    if _client is None or _client.is_closed:
+        async with _lock:
+            if _client is None or _client.is_closed:
+                s = get_settings()
+                _client = httpx.AsyncClient(
+                    timeout=httpx.Timeout(s.provider_timeout, connect=5.0),
+                    limits=httpx.Limits(max_connections=64, max_keepalive_connections=32, keepalive_expiry=60),
+                    headers={
+                        "User-Agent": s.fetch_user_agent,
+                        "Accept": "application/json, text/html;q=0.9, */*;q=0.8",
+                        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+                    },
+                    follow_redirects=True,
+                    http2=False,
+                )
+    return _client
+
+
+async def close_client() -> None:
+    global _client
+    if _client is not None:
+        await _client.aclose()
+        _client = None
+
+
+async def fetch_json(
+    url: str,
+    *,
+    params: dict | None = None,
+    headers: dict | None = None,
+    timeout: float | None = None,
+    retries: int = 2,
+    cache_key: str | None = None,
+    cache_ttl: int = 1800,
+) -> Any | None:
+    """GET url and return parsed JSON (or None on failure after retries). Cached on disk if cache_key given."""
+    if cache_key:
+        from .cache import cache_get, cache_set
+
+        hit = cache_get(cache_key)
+        if hit is not None:
+            return hit
+    client = await get_client()
+    try:
+        async for attempt in AsyncRetrying(
+            reraise=True, retry=retry_if_exception(_retryable), stop=stop_after_attempt(retries + 1), wait=wait_exponential(0.5, 2, 4)
+        ):
+            with attempt:
+                r = await client.get(url, params=params, headers=headers, timeout=timeout)
+                r.raise_for_status()
+                data = r.json()
+                if cache_key:
+                    from .cache import cache_set
+
+                    cache_set(cache_key, data, cache_ttl)
+                return data
+    except Exception as e:  # noqa: BLE001
+        log.warning("fetch_json failed %s: %s", url, e)
+        return None
+
+
+async def fetch_text(
+    url: str,
+    *,
+    headers: dict | None = None,
+    timeout: float | None = None,
+    max_bytes: int = 3_000_000,
+) -> str | None:
+    client = await get_client()
+    try:
+        async with client.stream("GET", url, headers=headers, timeout=timeout) as r:
+            if r.status_code >= 400:
+                return None
+            ctype = r.headers.get("content-type", "")
+            if not any(x in ctype for x in ("text/html", "text/plain", "application/xhtml", "xml", "json", "text/csv", "application/rss", "application/atom")):
+                return None
+            chunks, size = [], 0
+            async for chunk in r.aiter_bytes():
+                size += len(chunk)
+                if size > max_bytes:
+                    break
+                chunks.append(chunk)
+            raw = b"".join(chunks)
+            enc = r.encoding or "utf-8"
+            try:
+                return raw.decode(enc, errors="ignore")
+            except LookupError:
+                return raw.decode("utf-8", errors="ignore")
+    except Exception as e:  # noqa: BLE001
+        log.debug("fetch_text failed %s: %s", url, e)
+        return None

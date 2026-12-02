@@ -1,0 +1,77 @@
+# Seed sources for the neural index.  All free & typically reachable from mainland China.
+# `wideseek seed` reads every YAML in this directory.
+
+# RSS / Atom feeds (fresh, high-quality articles; indexed newest first)
+feeds:
+  - https://36kr.com/feed                         # 36氪
+  - https://sspai.com/feed                        # 少数派
+  - https://www.ruanyifeng.com/blog/atom.xml     # 阮一峰的网络日志
+  - https://www.infoq.cn/feed                     # InfoQ 中文
+  - https://www.zhihu.com/rss                     # 知乎每日精选
+  - https://rsshub.app/a/jiqizhixin               # 机器之心 (via RSSHub; may be slow)
+  - https://export.arxiv.org/rss/cs.CL            # arXiv cs.CL
+  - https://export.arxiv.org/rss/cs.AI            # arXiv cs.AI
+  - https://export.arxiv.org/rss/cs.LG            # arXiv cs.LG
+  - https://export.arxiv.org/rss/cs.DC            # arXiv cs.DC (distributed)
+  - https://export.arxiv.org/rss/stat.ML          # arXiv stat.ML
+feed_limit: 25
+
+# Hacker News front page via the free Algolia API (no feed needed)
+hackernews_top: 20
+
+# Stable high-value pages (documentation hubs, landmark repos/papers)
+urls:
+  - https://docs.python.org/zh-cn/3/library/asyncio.html
+  - https://docs.python.org/3/library/asyncio.html
+  - https://docs.python.org/3/library/typing.html
+  - https://docs.python.org/3/library/dataclasses.html
+  - https://docs.python.org/3/library/concurrent.futures.html
+  - https://docs.python.org/3/library/httpx.html
+  - https://fastapi.tiangolo.com/zh/
+  - https://fastapi.tiangolo.com/tutorial/
+  - https://www.starlette.io/
+  - https://pydantic.dev/articles/pydantic-v2
+  - https://httpx.readthedocs.io/en/latest/
+  - https://qdrant.tech/documentation/
+  - https://github.com/qdrant/qdrant
+  - https://github.com/qdrant/fastembed
+  - https://github.com/facebookresearch/faiss
+  - https://github.com/google-research/bert
+  - https://arxiv.org/abs/1706.03762            # Attention Is All You Need
+  - https://arxiv.org/abs/1810.04805            # BERT
+  - https://arxiv.org/abs/2005.11401            # RAG
+  - https://arxiv.org/abs/2309.06180            # PagedAttention / vLLM
+  - https://arxiv.org/abs/2303.08774            # GPT-4 technical report
+  - https://arxiv.org/abs/2305.14314            # QLoRA
+  - https://arxiv.org/abs/2305.18290            # Direct Preference Optimization
+  - https://github.com/vllm-project/vllm
+  - https://github.com/huggingface/transformers
+  - https://github.com/langchain-ai/langchain
+  - https://github.com/run-llama/llama_index
+  - https://github.com/microsoft/DeepSpeed
+  - https://github.com/tensorflow/tensorflow
+  - https://github.com/pytorch/pytorch
+  - https://github.com/hiyouga/LLaMA-Factory
+  - https://github.com/ollama/ollama
+  - https://github.com/openai/openai-python
+  - https://github.com/searxng/searxng
+  - https://github.com/trafilatura/trafilatura
+  - https://www.rust-lang.org/learn
+  - https://doc.rust-lang.org/book/
+  - https://github.com/actix/actix-web
+  - https://github.com/tokio-rs/axum
+  - https://github.com/rwf2/Rocket
+  - https://docs.docker.com/compose/
+  - https://docs.docker.com/compose/install/
+  - https://pandas.pydata.org/docs/user_guide/merging.html
+  - https://pandas.pydata.org/docs/reference/api/pandas.read_excel.html
+  - https://numpy.org/doc/stable/user/absolute_beginners.html
+  - https://commoncrawl.org/
+  - https://commoncrawl.org/overview
+  - https://github.com/embeddings-benchmark/mteb
+  - https://www.bytedance.com/zh/
+  - https://www.mi.com/
+  - https://www.ruanyifeng.com/blog/2024/01/weekly-issue-288.html
+  - https://developer.mozilla.org/zh-CN/docs/Web/JavaScript
+  - https://nodejs.org/en/learn
+  - https://www.typescriptlang.org/docs/handbook/intro.html

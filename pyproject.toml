@@ -1,0 +1,70 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "wideseek"
+version = "0.4.0"
+description = "WideSeek - a self-hosted Exa-style web search service (broad, deep, precise): SearXNG metasearch + vertical APIs + Qdrant hybrid/BM25 index + remote OpenAI-compatible AI."
+readme = "README.md"
+requires-python = ">=3.10,<3.14"
+license = { text = "MIT" }
+authors = [{ name = "WideSeek contributors" }]
+dependencies = [
+  # API
+  "fastapi>=0.115",
+  "uvicorn>=0.30",
+  "pydantic>=2.7",
+  "pydantic-settings>=2.3",
+  "orjson>=3.10",
+  # HTTP / Remote AI
+  "httpx[http2]>=0.27",
+  "tenacity>=8.3",
+  "openai>=1.40",
+  # Vector / Lexical index (zero local AI models)
+  "qdrant-client>=1.10",
+  "jieba>=0.42.1",
+  "numpy>=1.26,<3",
+  # Extraction
+  "trafilatura>=1.12",
+  "pypdf>=4.0",
+  "lxml>=5.2",
+  "lxml_html_clean>=0.1.1",
+  "langdetect>=1.0.9",
+  "python-dateutil>=2.9",
+  # Utilities
+  "diskcache>=5.6",
+  "xxhash>=3.4",
+  "datasketch>=1.6",
+  "feedparser>=6.0",
+  "pyyaml>=6.0",
+  "typer>=0.12",
+  "rich>=13.7",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pytest-asyncio>=0.23", "respx>=0.21", "ruff>=0.5"]
+playwright = ["playwright>=1.45"]
+
+[project.scripts]
+wideseek = "wideseek.cli:app"
+wideseek-mcp = "wideseek.cli:mcp"
+
+[tool.setuptools.packages.find]
+include = ["wideseek*"]
+
+[tool.setuptools.package-data]
+wideseek = ["eval/golden/*.jsonl"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W"]
+ignore = ["E501", "E702", "E741"]
