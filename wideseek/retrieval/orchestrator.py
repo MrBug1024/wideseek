@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 from ..cache import cache_get, cache_set
 from ..config import get_settings
 from ..extraction.extractor import Extracted, extract_page
-from ..extraction.fetcher import fetch_many, fetch_one, fetch_rendered_dom, looks_like_spa_shell
+from ..extraction.fetcher import _CHALLENGE_GUARD_RE, fetch_many, fetch_one, fetch_rendered_dom, looks_like_spa_shell
 from ..keywords import tokenize_for_match
 from ..models import ParsedQuery, SearchHit, guess_category
 from ..providers.registry import Registry
@@ -614,7 +614,14 @@ class Orchestrator:
             store = await asyncio.to_thread(VectorStore.get)
             pl = await asyncio.to_thread(store.get_page, url)
             if not pl:
-                raise ValueError(f"Unable to fetch or extract {url} ({fp.error or f'HTTP {fp.status}'})")
+                reason = fp.error or f"HTTP {fp.status}"
+                if fp.status in (401, 403, 451):
+                    reason += ", access denied (login wall or automated-access block)"
+                elif fp.ok and fp.is_html and _CHALLENGE_GUARD_RE.search(fp.text()[:20000]):
+                    reason += ", anti-bot/JS verification page (not bypassed)"
+                elif fp.ok:
+                    reason += ", no readable main content (login-gated or script-only page)"
+                raise ValueError(f"Unable to fetch or extract {url} ({reason})")
             pl_extra = pl.get("extra") or {}
             root_data: dict[str, Any] = {
                 "url": pl.get("url") or url,

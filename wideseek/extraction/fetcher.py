@@ -143,7 +143,7 @@ _SPA_HINT_RE = re.compile(
     re.I,
 )
 _CHALLENGE_GUARD_RE = re.compile(
-    r"(captcha|turnstile|cf-challenge|challenge-platform|verify you are human|are you a robot|recaptcha|hcaptcha|geetest|aliyun_waf|wappass\.baidu)",
+    r"(captcha|turnstile|cf-challenge|challenge-platform|verify you are human|are you a robot|recaptcha|hcaptcha|geetest|aliyun_waf|wappass\.baidu|__ac_nonce|acrawler|_\$jsvmprt|sec_verify|slider-verify)",
     re.I,
 )
 

@@ -182,11 +182,16 @@ def _worth_en_variant(orig_query: str, primary_q: str, variant: str) -> bool:
     substantive = [t for t in tokens if t not in _BARE_VARIANT_STOPS]
     if not substantive:
         return False
-    # If original query is mostly Chinese (e.g. a Chinese person/company name + 1 English word),
-    # stripping the Chinese name destroys the subject unless there are >=2 substantive English tokens
+    # If original query is mostly Chinese, a lossy dictionary translation of fragments
+    # (e.g. '河南实验中学 ...' -> 'experiment') is pure noise. Require >=2 substantive English
+    # tokens AND at least one Latin-script token the user literally wrote (e.g. 'SU7 Ultra').
     cjk_cnt = len(re.findall(r"[\u4e00-\u9fff]", orig_query))
-    if cjk_cnt >= 3 and len(substantive) < 2 and len("".join(substantive)) < 8:
-        return False
+    if cjk_cnt >= 3:
+        if len(substantive) < 2:
+            return False
+        orig_latin = {t for t in re.findall(r"[a-z0-9_\-\+\.#]+", orig_query.lower()) if len(t) > 1}
+        if not any(t in orig_latin for t in substantive):
+            return False
     return True
 
 

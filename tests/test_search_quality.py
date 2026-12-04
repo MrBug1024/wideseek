@@ -52,6 +52,9 @@ def test_worth_en_variant_blocks_bare_platform_word():
     assert not _worth_en_variant("罗磊 照片", "罗磊 照片", "photo")
     # Real bilingual technical query SHOULD still trigger @en search
     assert _worth_en_variant("docker compose 安装 教程", "docker compose 安装 教程", "docker compose install tutorial")
+    assert _worth_en_variant("小米 SU7 Ultra 评测", "小米 SU7 Ultra 评测", "su7 ultra review")
+    # Lossy dictionary translation of Chinese proper-noun fragments must NOT trigger @en noise
+    assert not _worth_en_variant("河南实验中学 红色校服 视频", "河南实验中学 红色校服 视频", "experiment")
 
 
 # --------------------------------------------------------------------------- 2. Keywords & Query Understanding

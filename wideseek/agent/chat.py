@@ -182,6 +182,33 @@ def _start_date_from_range(time_range: str | None) -> str | None:
     return (dt.date.today() - dt.timedelta(days=d)).isoformat() if d else None
 
 
+def _call_key(name: str, args: dict[str, Any]) -> str:
+    """Canonical identity of a tool call, used to detect redundant repeated calls within a turn."""
+    if name == "read_webpage":
+        return f"read_webpage|{normalize_url(str(args.get('url') or ''))}"
+    q = " ".join(str(args.get("query") or "").lower().split())
+    extra = "|".join(
+        f"{k}={json.dumps(args[k], sort_keys=True, ensure_ascii=False)}"
+        for k in ("time_range", "include_domains", "exclude_domains", "language")
+        if args.get(k)
+    )
+    return f"{name}|{q}|{extra}"
+
+
+def _domain_of(url: str) -> str:
+    from urllib.parse import urlsplit
+
+    host = (urlsplit(url).hostname or "").lower()
+    return host[4:] if host.startswith("www.") else host
+
+
+_UNREADABLE_HINT = (
+    "This page cannot be read automatically (login wall, access denial, or anti-bot verification; "
+    "WideSeek never bypasses such checks). Do NOT retry it. Rely on its search snippet, or search for the "
+    "same facts on other publicly readable sources (news sites, encyclopedias, official sites, mirrors/reposts)."
+)
+
+
 def _parse_tool_args(raw: str | dict[str, Any]) -> dict[str, Any]:
     if isinstance(raw, dict):
         return raw
@@ -306,6 +333,8 @@ class SearchAgent:
             "   - Write crisp, focused keyword queries (2-6 words), NOT long conversational sentences.\n"
             "   - Use parallel tool calls freely: e.g., search Chinese AND English queries simultaneously for global tech/research topics, or compare multiple entities at once.\n"
             "   - Evaluate the results you receive! If the first search returns weak, incomplete, or off-topic results, DO NOT give up — reformulate your query from a different angle (different keywords, English/Chinese switch, broader/narrower terms, or specific domain) and search again.\n"
+            "   - Every call must add new information: never repeat a query you already ran, and never send identical parallel calls.\n"
+            "   - If a page is reported unreadable (login wall / anti-bot), do not retry it — use other public sources.\n"
             "3. When snippets aren't enough (for data extraction, verification, technical details, tables, dates, quotes, or when the user gives a URL):\n"
             "   - Call `read_webpage` on the top 1-3 most authoritative URLs to read the actual page content and extract verified data.\n"
             "4. Strict accuracy & grounding:\n"
@@ -539,7 +568,10 @@ class SearchAgent:
         except Exception as e:  # noqa: BLE001
             ms = int((time.time() - t0) * 1000)
             log.warning("agent tool %s failed: %s", name, e)
-            return json.dumps({"error": str(e)[:300]}, ensure_ascii=False), {"summary": f"调用失败：{str(e)[:60]}", "count": 0, "ms": ms}
+            if name == "read_webpage":
+                obs = {"error": str(e)[:300], "url": args.get("url"), "hint": _UNREADABLE_HINT}
+                return json.dumps(obs, ensure_ascii=False), {"summary": "该页面无法自动读取（登录/访问限制/反爬验证），已提示 Agent 换源", "count": 0, "ms": ms, "failed": True}
+            return json.dumps({"error": str(e)[:300]}, ensure_ascii=False), {"summary": f"调用失败：{str(e)[:60]}", "count": 0, "ms": ms, "failed": True}
 
     async def stream_turn(
         self,
@@ -585,6 +617,9 @@ class SearchAgent:
 
         direct_answer: str | None = None
         steps_executed = 0
+        call_memo: dict[str, int] = {}  # call_key -> step it first ran in
+        unreadable_domains: dict[str, str] = {}  # domain -> first failing url
+        force_answer = False
 
         for step in range(1, self.MAX_STEPS + 1):
             yield {
@@ -597,7 +632,7 @@ class SearchAgent:
                 llm_msgs,
                 AGENT_TOOLS,
                 model=model,
-                tool_choice="auto",
+                tool_choice="none" if force_answer else "auto",
                 temperature=0.1,
                 max_tokens=1800,
                 enable_thinking=False,
@@ -605,6 +640,9 @@ class SearchAgent:
             tool_calls = resp.get("tool_calls") or []
             if not tool_calls:
                 direct_answer = resp.get("content") or ""
+                break
+            if force_answer:
+                # Model ignored tool_choice="none": stop looping and synthesize from gathered evidence
                 break
 
             steps_executed += 1
@@ -640,21 +678,77 @@ class SearchAgent:
                 "calls": parsed_calls,
             }
 
-            # Execute all parallel tool calls for this step
-            exec_results = await asyncio.gather(
+            # Skip redundant calls (exact repeats within this turn, or pages on domains already
+            # found unreadable) so a degenerate model loop cannot burn time without new information.
+            skipped: dict[int, tuple[str, dict[str, Any]]] = {}
+            to_run: list[int] = []
+            for idx, pc in enumerate(parsed_calls):
+                key = _call_key(pc["name"], pc["args"])
+                if key in call_memo:
+                    prev_step = call_memo[key]
+                    skipped[idx] = (
+                        json.dumps(
+                            {
+                                "duplicate": True,
+                                "note": (
+                                    f"You already made this exact call in step {prev_step}; its results are in the "
+                                    "conversation above and repeating it returns nothing new. Use a substantively "
+                                    "different query/angle, read a promising URL, or write the final answer now."
+                                ),
+                            },
+                            ensure_ascii=False,
+                        ),
+                        {"summary": f"与第 {prev_step} 步重复，已跳过", "count": 0, "ms": 0, "skipped": True},
+                    )
+                    continue
+                if pc["name"] == "read_webpage":
+                    dom = _domain_of(str(pc["args"].get("url") or ""))
+                    if dom and dom in unreadable_domains:
+                        skipped[idx] = (
+                            json.dumps(
+                                {"error": f"Pages on {dom} already proved unreadable in this task ({unreadable_domains[dom]}).", "hint": _UNREADABLE_HINT},
+                                ensure_ascii=False,
+                            ),
+                            {"summary": f"{dom} 本轮已确认无法读取，已跳过", "count": 0, "ms": 0, "skipped": True},
+                        )
+                        call_memo[key] = step
+                        continue
+                call_memo[key] = step
+                to_run.append(idx)
+
+            ran = await asyncio.gather(
                 *(
                     self._exec_tool(
                         orch,
                         pool,
-                        pc["name"],
-                        pc["args"],
+                        parsed_calls[idx]["name"],
+                        parsed_calls[idx]["args"],
                         default_category=category,
                         default_include_domains=include_domains,
                         mode=mode,
                     )
-                    for pc in parsed_calls
+                    for idx in to_run
                 )
             )
+            ran_by_idx = dict(zip(to_run, ran))
+            exec_results = [ran_by_idx.get(i) or skipped[i] for i in range(len(parsed_calls))]
+
+            for pc, (_obs, meta) in zip(parsed_calls, exec_results):
+                if pc["name"] == "read_webpage" and meta.get("failed"):
+                    u = str(pc["args"].get("url") or "")
+                    dom = _domain_of(u)
+                    if dom:
+                        unreadable_domains.setdefault(dom, u)
+
+            # Stall guard: a step that produced no new information means the model is looping
+            if not to_run:
+                force_answer = True
+                llm_msgs_note = (
+                    "All of your last tool calls were redundant. Stop calling tools and write the final answer now "
+                    "from the evidence already gathered (state clearly what could not be found)."
+                )
+            else:
+                llm_msgs_note = None
 
             for pc, (obs_str, meta) in zip(parsed_calls, exec_results):
                 llm_msgs.append(
@@ -672,6 +766,9 @@ class SearchAgent:
                     "args": pc["args"],
                     **meta,
                 }
+
+            if llm_msgs_note:
+                llm_msgs.append({"role": "user", "content": llm_msgs_note})
 
             # Stream updated discovered sources & media live to the UI
             agg_media, agg_citations = _aggregate_assets(pool.items)
