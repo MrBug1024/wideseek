@@ -18,7 +18,7 @@ def _cite_boost(c: int) -> float:
 class SemanticScholarProvider(SearchProvider):
     name = "semantic_scholar"
     vertical = "academic"
-    min_interval = 1.2
+    min_interval = 0.5
 
     def __init__(self, api_key: str | None = None, timeout: float = 10.0):
         self.api_key = api_key

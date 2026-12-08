@@ -23,53 +23,55 @@ server:
 search:
   formats: [html, json]
   safe_search: 0
-  timeout: 6.0
+  timeout: 3.5
   default_lang: "auto"
 
 outgoing:
-  request_timeout: 5.5
-  max_request_timeout: 9.0
-  pool_connections: 120
-  pool_maxsize: 24
+  request_timeout: 3.2
+  max_request_timeout: 5.5
+  pool_connections: 160
+  pool_maxsize: 32
   enable_http2: true
 
 engines:
   # ---------------- global + domestic general web ----------------
-  - name: google
+  - name: duckduckgo
     disabled: false
-    timeout: 5.0
+    timeout: 2.8
+  - name: 360search
+    disabled: false
+    timeout: 2.8
+  - name: bing
+    disabled: false
+    base_url: https://cn.bing.com
+    timeout: 2.5
+  - name: sogou
+    disabled: false
+    timeout: 2.5
+  - name: google
+    disabled: true          # raw scrape blocked in domestic network; override in settings.local.yml if overseas
   - name: brave
     disabled: true          # web endpoint 429-throttled; brave.news & brave.videos work cleanly
   - name: brave.news
     disabled: false
     categories: [news]      # strictly news-only so general searches don't get flooded by news feeds
-    timeout: 5.0
+    timeout: 3.0
   - name: brave.videos
     disabled: false
-    timeout: 5.0
+    timeout: 3.0
   - name: naver
     disabled: true          # Korean-heavy portal creates irrelevant noise on zh/en queries
-  - name: 360search
-    disabled: false
-    timeout: 5.0
-  - name: sogou
-    disabled: false
-    timeout: 5.0
-  - name: bing
-    disabled: false
-    base_url: https://cn.bing.com
-    timeout: 4.5
   - name: youtube
     disabled: false
-    timeout: 5.0
+    timeout: 3.0
   - name: bilibili
     disabled: false
-    timeout: 5.0
+    timeout: 3.0
   - name: wikicommons.images
     disabled: false
-    timeout: 5.0
+    timeout: 3.0
 
-  # ---------------- disabled noisy IT/Linux-only wikis ----------------
+  # ---------------- disabled noisy default engines (dictionaries, translators, social/music/stock noise) ----------------
   - name: gentoo
     disabled: true
   - name: arch linux wiki
@@ -90,41 +92,123 @@ engines:
     disabled: true
   - name: bt4g
     disabled: true
+  - name: dictzone
+    disabled: true
+  - name: mymemory translated
+    disabled: true
+  - name: wordnik
+    disabled: true
+  - name: wiktionary
+    disabled: true
+  - name: etymonline
+    disabled: true
+  - name: lingva
+    disabled: true
+  - name: wttr.in
+    disabled: true
+  - name: currency
+    disabled: true
+  - name: 500px
+    disabled: true
+  - name: 1x
+    disabled: true
+  - name: bandcamp
+    disabled: true
+  - name: genius
+    disabled: true
+  - name: lemmy communities
+    disabled: true
+  - name: lemmy users
+    disabled: true
+  - name: lemmy posts
+    disabled: true
+  - name: lemmy comments
+    disabled: true
+  - name: mastodon users
+    disabled: true
+  - name: mastodon hashtags
+    disabled: true
+  - name: tootfinder
+    disabled: true
+  - name: mixcloud
+    disabled: true
+  - name: openairedatasets
+    disabled: true
+  - name: openairepublications
+    disabled: true
+  - name: europepmc
+    disabled: true
+  - name: pdbe
+    disabled: true
+  - name: openstreetmap
+    disabled: true
+  - name: photon
+    disabled: true
+  - name: pexels
+    disabled: true
+  - name: picjumbo
+    disabled: true
+  - name: pinterest
+    disabled: true
+  - name: radio browser
+    disabled: true
+  - name: sepiasearch
+    disabled: true
+  - name: shopify stock
+    disabled: true
+  - name: soundcloud
+    disabled: true
+  - name: stocksnap
+    disabled: true
+  - name: unsplash
+    disabled: true
+  - name: dailymotion
+    disabled: true
+  - name: vimeo
+    disabled: true
+  - name: bing videos
+    disabled: true
+  - name: wikicommons.videos
+    disabled: true
+  - name: wikicommons.audio
+    disabled: true
+  - name: wikicommons.files
+    disabled: true
 
   # ---------------- free academic / dev verticals ----------------
   - name: arxiv
     disabled: false
-    timeout: 5.5
+    timeout: 3.5
   - name: crossref
     disabled: false
-    timeout: 5.5
+    timeout: 3.5
   - name: openalex
     disabled: false
-    timeout: 5.5
+    timeout: 3.5
   - name: semantic scholar
     disabled: false
-    timeout: 5.5
+    timeout: 3.5
   - name: pubmed
     disabled: false
-    timeout: 5.5
+    timeout: 3.5
   - name: github
     disabled: false
-    timeout: 5.5
+    timeout: 3.2
   - name: hackernews
     disabled: false
-    timeout: 5.0
+    timeout: 3.0
   - name: pypi
     disabled: false
-    timeout: 5.0
+    timeout: 3.0
   - name: npm
     disabled: false
-    timeout: 5.0
+    timeout: 3.0
   - name: mdn
     disabled: false
-    timeout: 4.5
+    timeout: 3.0
   - name: stackoverflow
     disabled: false
-    timeout: 4.5
+    timeout: 3.0
 
   # ---------------- disabled (captcha-walled, rate-limited, or handled by direct API providers) ----------------
   - name: bing news
@@ -140,8 +224,6 @@ engines:
   - name: mojeek
     disabled: true
   - name: yandex
-    disabled: true
-  - name: duckduckgo
     disabled: true
   - name: duckduckgo news
     disabled: true

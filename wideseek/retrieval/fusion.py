@@ -19,7 +19,16 @@ _BAD_DOMAINS = {
     "example.org",
     "localhost",
     "youtube.com/redirect",
+    "ai.so.com",
+    "api.crossref.org",
+    "api.openalex.org",
+    "api.semanticscholar.org",
+    "api.github.com",
 }
+_BAD_URL_RE = re.compile(
+    r"(^https?://api\.(?:crossref|openalex|semanticscholar|github)\.|/v1/works/[^/]+/transform\b)",
+    re.I,
+)
 
 # Chinese character dictionary / decoy domains (filtered unless user actually asks about a character)
 _DICT_SPAM_DOMAINS = {
@@ -156,7 +165,11 @@ def fuse_with_stats(
     want_images = pq.category == "image" or "images" in (pq.verticals or [])
 
     for h in merged:
-        h.fused_score = scores[h.norm_url] + s.multi_source_boost * (len(h.sources) - 1)
+        # Local neural cache corroboration gets half weight so stale cached pages never drown fresh primary docs
+        non_neural_srcs = [src for src in h.sources if not src.startswith("neural")]
+        has_neural = len(non_neural_srcs) < len(h.sources)
+        eff_extra_srcs = max(0.0, (len(non_neural_srcs) - 1) + (0.45 if (has_neural and non_neural_srcs) else 0.0))
+        h.fused_score = scores[h.norm_url] + s.multi_source_boost * eff_extra_srcs
         h.fused_score += _popularity_bonus(h)
         prof = authority_profile(h, pq)
         h.extra["authority_tier"] = prof.tier
@@ -165,7 +178,7 @@ def fuse_with_stats(
 
         # Authority & originality calibration: reward official/primary sources, demote syndicated reposts
         if prof.is_official_entity:
-            h.fused_score += 0.045
+            h.fused_score += 0.065
         elif prof.tier == "primary":
             h.fused_score += 0.022
         elif prof.tier == "authoritative":
@@ -293,7 +306,7 @@ def apply_filters(
     out = []
     for h in hits:
         dom = url_domain(h.url)
-        if any(b in dom for b in _BAD_DOMAINS):
+        if any(b in dom for b in _BAD_DOMAINS) or _BAD_URL_RE.search(h.url or ""):
             continue
         if _is_dict_spam(h, pq):
             continue

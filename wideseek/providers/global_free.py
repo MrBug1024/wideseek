@@ -36,7 +36,7 @@ class SeznamProvider(SearchProvider):
 
     name = "seznam"
     vertical = "web"
-    min_interval = 1.2
+    min_interval = 0.35
 
     def __init__(self, timeout: float = 7.0):
         self.timeout = timeout

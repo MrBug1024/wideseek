@@ -244,10 +244,16 @@ def _dom_matches(dom: str, dom_set: set[str]) -> bool:
     return any(dom == d or dom.endswith("." + d) for d in dom_set)
 
 
-def _domain_matches_query_entity(dom: str, pq: ParsedQuery | None) -> bool:
-    """Detect whether ``dom`` is likely the official website of a primary entity in the query."""
+def _domain_matches_query_entity(dom: str, url: str, pq: ParsedQuery | None) -> bool:
+    """Detect whether ``dom`` / ``url`` is the official website or canonical standard origin of the query."""
     if not dom or not pq:
         return False
+    q_blob = f"{pq.original or ''} {pq.search_query or ''}"
+    # Official specification registries (PEP -> peps.python.org, RFC -> rfc-editor.org / datatracker.ietf.org)
+    if dom == "peps.python.org" and re.search(r"\bpep[-\s]?\d+\b", q_blob, re.I):
+        return True
+    if dom in ("rfc-editor.org", "datatracker.ietf.org") and re.search(r"\brfc[-\s]?\d+\b", q_blob, re.I):
+        return True
     # Ignore aggregator / huge multi-tenant platforms
     if _dom_matches(dom, _AGGREGATOR_DOMAINS) or _dom_matches(dom, _COMMUNITY_DOMAINS):
         return False
@@ -279,9 +285,17 @@ def authority_profile(h: SearchHit, pq: ParsedQuery | None = None) -> AuthorityP
     if pq is not None and not wants_corp_registry(pq) and is_corp_directory_domain(url):
         return AuthorityProfile(0.16, "low", "目录页", is_repost=True, is_redirect_wrapper=is_redirect)
 
-    is_official_ent = _domain_matches_query_entity(dom, pq)
+    is_official_ent = _domain_matches_query_entity(dom, url, pq)
     if is_official_ent and not is_repost:
         return AuthorityProfile(0.98, "primary", "官方来源", is_repost=False, is_official_entity=True)
+
+    # GitHub issues/discussions/PRs are community Q&A threads, not Tier-1 official docs/repos
+    if dom == "github.com" and re.search(r"/(?:issues|discussions|pull)/\d+", url, re.I):
+        return AuthorityProfile(0.64, "community", "技术/社区", is_repost=is_repost)
+
+    if _REPOST_URL_RE.search(url):
+        sc = 0.24 if is_redirect else 0.28
+        return AuthorityProfile(sc, "aggregator", "聚合/转载", is_repost=True, is_redirect_wrapper=is_redirect)
 
     # Academic / gov / edu / primary technical origins
     if (
@@ -639,7 +653,7 @@ _GENERIC_LOW_IDF: set[str] = {
     "新闻", "报道", "文章", "评测", "实测", "对比", "比较", "推荐", "教程", "指南", "文档", "问题",
     "方法", "原理", "特点", "区别", "差异", "架构", "方案", "报告", "论文", "开源", "代码", "项目",
     "框架", "工具", "系统", "模型", "照片", "图片", "视频", "头像", "怎么", "如何", "什么", "哪些",
-    "开启", "使用", "模式", "安装", "配置", "详解", "总结", "简短", "背景", "情况",
+    "开启", "使用", "模式", "安装", "配置", "详解", "总结", "简短", "背景", "情况", "核心", "吞吐", "性能",
     # English corporate / geographic / generic modifiers
     "co", "ltd", "limited", "inc", "llc", "corp", "corporation", "company", "companies", "group",
     "office", "commercial", "management", "service", "services", "technology", "technologies", "tech",
@@ -674,6 +688,14 @@ _QUOTED_RE = re.compile(r'["“]([^"”]{2,48})["”]')
 # Culinary / tourism decoy guards for polysemous short CJK names (e.g. 白巧 vs 白巧克力 / 抹茶甜品)
 _CULINARY_QUERY_RE = re.compile(r"(巧克力|甜品|奶茶|蛋糕|抹茶|烘焙|零食|美食|餐厅|菜系|小吃|冰淇淋|粽子|饮品|咖啡)")
 _CULINARY_PAGE_RE = re.compile(r"(巧克力|抹茶|甜品节|甜品|奶茶|冰淇淋|粽子|菜系|餐厅|零食连锁|蛋糕|烘焙|商超|十大景点|旅游攻略)")
+_COMPARISON_QUERY_RE = re.compile(
+    r"(\bvs\.?\b|\bversus\b|\bcompare\b|\bcomparison\b|\bdifferences?\b|对比|比较|区别|差异|优缺点|横向评测)",
+    re.I,
+)
+_COMPOUND_BRAND_SUFFIXES_Q = (
+    "数据", "科技", "办公", "软件", "集团", "智能", "生物", "医药", "网络", "传媒", "医疗", "资本",
+)
+_SPACED_SPEC_RE = re.compile(r"\b(pep|rfc|iso|ieee|cve|eip|bip|jep)[-\s_]*0*(\d{1,6}(?:-\d{1,6})?)\b", re.I)
 _FALSE_SUBSTRING_COMPOUNDS: dict[str, re.Pattern] = {
     "白巧": re.compile(r"白巧(?:克力|克|抹茶|慕斯|拿铁|酱|脆|味|莓|饼|甜品|蛋糕|奶茶|芝士|布丁|冰|卷|派|酥)"),
 }
@@ -687,6 +709,12 @@ class QueryAnchorSpec:
     context_terms: list[str]
     all_terms: tuple[str, ...]
     is_culinary_query: bool = False
+    is_comparison_query: bool = False
+
+
+_ZH_COMP_LEADING_NOISE_RE = re.compile(
+    r"^.*?(?:的|与|和|在|由|从|对|访|是|为|向|称|据|看|关于|加入|创办|创立|旗下|来自|位于)"
+)
 
 
 def extract_zh_company_info(text: str) -> list[dict[str, str]]:
@@ -695,7 +723,21 @@ def extract_zh_company_info(text: str) -> list[dict[str, str]]:
     seen: set[str] = set()
     for m in _ZH_COMPANY_RE.finditer(text or ""):
         full = m.group(1)
-        if full in seen:
+        # Trim sentence verbs/particles that regex accidentally swallowed before a province/city prefix
+        # e.g. "访贵州人和致远数据服务有限责任公司" -> "贵州人和致远数据服务有限责任公司"
+        if not any(full.startswith(pfx) for pfx in _ZH_REGION_PREFIXES):
+            best_pos = -1
+            for pfx in _ZH_REGION_PREFIXES:
+                idx = full.find(pfx)
+                if 0 < idx < len(full) - 6 and (best_pos == -1 or idx < best_pos):
+                    best_pos = idx
+            if best_pos > 0:
+                full = full[best_pos:]
+            else:
+                trimmed = _ZH_COMP_LEADING_NOISE_RE.sub("", full)
+                if len(trimmed) >= 6:
+                    full = trimmed
+        if full in seen or len(full) < 6:
             continue
         seen.add(full)
         body = re.sub(r"(有限责任公司|股份有限公司|集团有限公司|有限公司)$", "", full)
@@ -758,6 +800,9 @@ _ZH_FACET_SUBSTRINGS = (
 )
 
 
+_ZH_PARTICLE_EDGE_CHARS = set("的了着过吗呢吧啊哦嘛")
+
+
 def _is_cjk_anchor_token(tok: str) -> bool:
     """True when a short CJK token is a genuine entity/name rather than a function-word fragment."""
     if len(tok) < 2 or tok in _ZH_NON_ENTITY_TOKENS or tok in _GENERIC_LOW_IDF:
@@ -768,8 +813,11 @@ def _is_cjk_anchor_token(tok: str) -> bool:
         return False
     if all(ch in _ZH_FUNCTION_CHARS for ch in tok):
         return False
-    # Reject fragments that merely glue a function word onto a generic noun ("的照片", "的区别")
-    if tok[0] in _ZH_FUNCTION_CHARS or tok[-1] in _ZH_FUNCTION_CHARS:
+    # Reject 2-char particle fragments ("他的", "去了") without killing proper brands ("华为", "阿里", "人和", "中兴")
+    if len(tok) == 2 and (tok[0] in _ZH_PARTICLE_EDGE_CHARS or tok[-1] in _ZH_PARTICLE_EDGE_CHARS):
+        return False
+    # Reject 3+ char fragments that merely glue a function word onto a generic noun ("的照片", "的区别")
+    if len(tok) >= 3 and (tok[0] in _ZH_FUNCTION_CHARS or tok[-1] in _ZH_FUNCTION_CHARS):
         core = tok.strip("".join(_ZH_FUNCTION_CHARS))
         if len(core) < 2 or core in _ZH_NON_ENTITY_TOKENS or core in _GENERIC_LOW_IDF:
             return False
@@ -821,6 +869,7 @@ def extract_query_anchors(pq: ParsedQuery) -> QueryAnchorSpec:
             distinctive.append(t)
 
     # 1. Corporate brand trade names (字号) have top anchor priority
+    comp_fulls = [c["full"] for c in companies]
     for comp in companies:
         _add_dist(comp["brand"])
         if comp["city"]:
@@ -829,16 +878,51 @@ def extract_query_anchors(pq: ParsedQuery) -> QueryAnchorSpec:
             if ind in comp["industry"]:
                 context.append(ind)
 
+    # 1b. Compound short Chinese brands (e.g. "人和数据" in "人和数据江南", "优创办公") & spaced specs ("PEP 703")
+    _brand_bad_chars = set("他她它我你这那哪谁什怎吗呢吧啊的了着过")
+    compound_brands: list[str] = []
+    for sfx in _COMPOUND_BRAND_SUFFIXES_Q:
+        for m_cb in re.finditer(rf"([\u4e00-\u9fff]{{2}}){sfx}", raw_blob):
+            cb = m_cb.group(0)
+            stem = m_cb.group(1)
+            if any(cb in full for full in comp_fulls):
+                continue
+            if any(ch in _brand_bad_chars for ch in stem) or not _is_cjk_anchor_token(stem):
+                continue
+            _add_dist(cb)
+            compound_brands.append(cb)
+
+    spaced_spec_words: set[str] = set()
+    for m_sp in _SPACED_SPEC_RE.finditer(raw_blob):
+        spec_id = f"{m_sp.group(1).lower()} {m_sp.group(2).lower()}"
+        _add_dist(spec_id)
+        spaced_spec_words.add(m_sp.group(1).lower())
+        spaced_spec_words.add(m_sp.group(2).lower())
+
     # 2. Explicit core entities (decomposing any Chinese company names inside core_entities too!)
     for ent in pq.core_entities or []:
-        ent_comps = extract_zh_company_info(ent)
+        ent_s = ent.strip()
+        if not ent_s:
+            continue
+        if _SPACED_SPEC_RE.fullmatch(ent_s):
+            m_sp = _SPACED_SPEC_RE.fullmatch(ent_s)
+            if m_sp:
+                _add_dist(f"{m_sp.group(1).lower()} {m_sp.group(2).lower()}")
+            continue
+        if len(ent_s) == 4 and any(ent_s.endswith(sfx) for sfx in _COMPOUND_BRAND_SUFFIXES_Q):
+            if not any(ent_s in full for full in comp_fulls) and _is_cjk_anchor_token(ent_s[:2]):
+                _add_dist(ent_s)
+                if ent_s not in compound_brands:
+                    compound_brands.append(ent_s)
+                continue
+        ent_comps = extract_zh_company_info(ent_s)
         if ent_comps:
             for c in ent_comps:
                 _add_dist(c["brand"])
         else:
-            for tok in tokenize_for_match(ent) or (ent.lower(),):
-                # Question words ("是谁") and corporate facets ("法人") are not entities: as
-                # mandatory anchors they silently reject genuine hits.
+            for tok in tokenize_for_match(ent_s) or (ent_s.lower(),):
+                if any(tok in cb for cb in compound_brands) or tok in spaced_spec_words:
+                    continue
                 if _is_cjk_anchor_token(tok):
                     _add_dist(tok)
                 else:
@@ -847,20 +931,21 @@ def extract_query_anchors(pq: ParsedQuery) -> QueryAnchorSpec:
 
     # 3. Remaining non-generic query tokens
     for tok in all_terms:
+        if any(tok in cb for cb in compound_brands) or tok in spaced_spec_words:
+            continue
         if tok in _GENERIC_LOW_IDF or not _is_cjk_anchor_token(tok):
             if tok not in context:
                 context.append(tok)
         else:
-            # Skip redundant long substring containing an already extracted company full name
             if any(comp["full"] == tok for comp in companies):
                 continue
             _add_dist(tok)
 
     # Also capture standalone 2-4 char CJK tokens separated by spaces in search_query (e.g. "白巧 贵阳")
     for part in re.split(r"[\s,，。？！\"“”]+", pq.search_query or ""):
+        if any(part in cb or cb in part for cb in compound_brands) or any(part in full for full in comp_fulls):
+            continue
         if re.fullmatch(r"[\u4e00-\u9fff]{2,4}", part) and part not in _GENERIC_LOW_IDF:
-            # Reject function-word fragments ("的照片", "的区别", "是谁"): they are not entities and,
-            # as mandatory anchors, they silently reject genuine hits and reward decoys.
             if _is_cjk_anchor_token(part):
                 _add_dist(part)
 
@@ -871,6 +956,7 @@ def extract_query_anchors(pq: ParsedQuery) -> QueryAnchorSpec:
         context_terms=list(dict.fromkeys(context)),
         all_terms=all_terms,
         is_culinary_query=bool(_CULINARY_QUERY_RE.search(raw_blob)),
+        is_comparison_query=bool(_COMPARISON_QUERY_RE.search(raw_blob)),
     )
 
 
@@ -881,9 +967,20 @@ def _anchor_matches_text(anchor: str, text_low: str, norm_text: str, is_culinary
         cleaned = _FALSE_SUBSTRING_COMPOUNDS[a].sub(" ", text_low)
         if a not in cleaned:
             return False
-        # Also reject if the only occurrence is inside another 3-char company prefix like "白巧志"
-        # unless the standalone name appears without an attached CJK character of a brand name
         return True
+    # Spaced specification IDs: "pep 703" matches "pep 703", "pep-703", "pep-0703", "pep0703"
+    m_sp = _SPACED_SPEC_RE.fullmatch(a)
+    if m_sp:
+        prefix, num = m_sp.group(1).lower(), m_sp.group(2).lower()
+        if re.search(rf"\b{re.escape(prefix)}[-\s_]*0*{re.escape(num)}\b", text_low):
+            return True
+        return False
+    # Compound Chinese short brand ("人和数据" -> matches "人和数据" OR "人和致远数据服务" within 0..4 CJK chars)
+    if len(a) == 4 and any(a.endswith(sfx) for sfx in _COMPOUND_BRAND_SUFFIXES_Q) and re.fullmatch(r"[\u4e00-\u9fff]{4}", a):
+        if a in text_low:
+            return True
+        stem, sfx = a[:2], a[2:]
+        return bool(re.search(rf"{re.escape(stem)}[\u4e00-\u9fff]{{0,4}}{re.escape(sfx)}", text_low))
     if a in text_low:
         return True
     na = _NON_ALNUM_CJK_RE.sub("", a)
@@ -987,8 +1084,9 @@ def compute_precision_score(h: SearchHit, pq: ParsedQuery) -> tuple[float, float
     if eval_terms:
         t_hits = sum(1 for t in eval_terms if _anchor_matches_text(t, title_low, _NON_ALNUM_CJK_RE.sub("", title_low), spec.is_culinary_query))
         j_hits = sum(1 for t in eval_terms if _anchor_matches_text(t, joined, norm_joined, spec.is_culinary_query))
-        best_title_cov = t_hits / len(eval_terms)
-        best_cov = j_hits / len(eval_terms)
+        denom = 1 if (spec.is_comparison_query and len(eval_terms) >= 2 and j_hits >= 1) else len(eval_terms)
+        best_title_cov = min(1.0, t_hits / denom)
+        best_cov = min(1.0, j_hits / denom)
     for terms in term_sets:
         j_all = sum(1 for t in terms if t in joined) / len(terms)
         if not spec.distinctive_terms and j_all > best_cov:
@@ -1030,6 +1128,8 @@ def compute_precision_score(h: SearchHit, pq: ParsedQuery) -> tuple[float, float
     # Authority is a calibration tie-breaker among RELEVANT hits (never rescues 0-anchor hits!)
     if best_cov > 0:
         score = score * (0.86 + 0.20 * prof.score)
+        if prof.is_official_entity:
+            score += 0.16
     if prof.tier == "low":
         score *= 0.30
     elif prof.is_repost and prof.tier == "aggregator":
@@ -1061,8 +1161,9 @@ def filter_irrelevant_hits(
     spec = extract_query_anchors(pq)
     primary_terms = term_sets[0]
     has_distinctive = bool(spec.distinctive_terms)
-    scored_rows: list[tuple[SearchHit, float, float, float, AuthorityProfile, str, str]] = []
+    scored_rows: list[tuple[SearchHit, float, float, float, AuthorityProfile, str, str, list[str]]] = []
     entity_hit_count = 0
+    multi_anchor_hit_count = 0
 
     for h in hits:
         title_low = (h.title or "").lower()
@@ -1071,13 +1172,18 @@ def filter_irrelevant_hits(
         norm_joined = _NON_ALNUM_CJK_RE.sub("", joined)
         rel, cov, ecov = compute_precision_score(h, pq)
         prof = authority_profile(h, pq)
+        matched_dist = [
+            d for d in spec.distinctive_terms if _anchor_matches_text(d, joined, norm_joined, spec.is_culinary_query)
+        ]
         if has_distinctive and ecov > 0:
             entity_hit_count += 1
-        scored_rows.append((h, rel, cov, ecov, prof, joined, norm_joined))
+        if len(matched_dist) >= 2:
+            multi_anchor_hit_count += 1
+        scored_rows.append((h, rel, cov, ecov, prof, joined, norm_joined, matched_dist))
 
     kept: list[SearchHit] = []
     dropped = 0
-    for h, rel, cov, ecov, prof, joined, norm_joined in scored_rows:
+    for h, rel, cov, ecov, prof, joined, norm_joined, matched_dist in scored_rows:
         is_image_verified = (
             (pq.category == "image" or "images" in (pq.verticals or []))
             and bool((h.media or {}).get("images"))
@@ -1123,11 +1229,34 @@ def filter_irrelevant_hits(
             dropped += 1
             continue
 
-        # 6. Multi-anchor / person+location co-occurrence guard:
-        #    For queries like "白巧 贵阳 公司" or "白巧 贵阳优创", if a short 2-char name matched ONLY
-        #    inside an unrelated city/company (e.g. "广州白巧志贸易") with ZERO context match, drop it!
+        # 6. Coupled Multi-Anchor Co-Occurrence Gate ("搜A+B绝不返回只含A或只含B的噪音"):
+        #    a) When >=2 distinctive anchors exist (non-comparison query) and at least one candidate
+        #       genuinely matches >=2 anchors (e.g. "人和数据" + "江南", or "vLLM" + "PagedAttention"),
+        #       reject single-anchor decoys ("江南百景图", "中科江南", "江南吐鲁番", unrelated vLLM papers)
+        #       unless the hit matches an exact full legal company name or quoted phrase from the query.
+        has_exact_full_company = any(comp["full"].lower() in joined for comp in spec.companies)
+        if (
+            strict
+            and not is_image_verified
+            and not spec.is_comparison_query
+            and len(spec.distinctive_terms) >= 2
+            and len(matched_dist) < 2
+            and not has_exact_full_company
+            and not spec.quoted_phrases
+        ):
+            if multi_anchor_hit_count >= 1:
+                dropped += 1
+                continue
+            # Even when 0 full-co-occurrence surface snippets exist yet, NEVER accept a bare 2-char
+            # polysemous CJK token ("江南", "白巧", "人和") alone with zero other anchor or context match!
+            if len(matched_dist) == 1 and re.fullmatch(r"[\u4e00-\u9fff]{2}", matched_dist[0]):
+                meaningful_ctx = [c for c in spec.context_terms if len(c) >= 2 and c not in ("公司", "企业", "数据", "科技", "信息")]
+                if not meaningful_ctx or not any(c in joined for c in meaningful_ctx):
+                    dropped += 1
+                    continue
+
+        #    b) Single-anchor + context guard (e.g. "白巧 贵阳 公司"): short 2-char name without context is dropped
         if strict and not is_image_verified and len(spec.distinctive_terms) >= 1 and spec.context_terms:
-            matched_dist = [d for d in spec.distinctive_terms if _anchor_matches_text(d, joined, norm_joined, spec.is_culinary_query)]
             ctx_matched = any(c in joined for c in spec.context_terms)
             if len(matched_dist) == 1 and len(matched_dist[0]) <= 2 and re.fullmatch(r"[\u4e00-\u9fff]{2}", matched_dist[0]):
                 if not ctx_matched:
@@ -1140,6 +1269,9 @@ def filter_irrelevant_hits(
             if cov < min_neural_cov or (has_distinctive and ecov == 0.0):
                 dropped += 1
                 continue
+            if len(spec.distinctive_terms) >= 2 and not spec.is_comparison_query and len(matched_dist) < 2 and not has_exact_full_company:
+                dropped += 1
+                continue
 
         if strict:
             # 8. Core entity dominance gate
@@ -1147,8 +1279,13 @@ def filter_irrelevant_hits(
                 dropped += 1
                 continue
 
-            # 9. Multi-term incidental single-word match gate
-            if len(primary_terms) >= 3 and cov < 0.28 and (not has_distinctive or ecov < 0.34):
+            # 9. Multi-term incidental single-word match gate (comparison queries allow matching any 1 compared entity)
+            if (
+                not spec.is_comparison_query
+                and len(primary_terms) >= 3
+                and cov < 0.28
+                and (not has_distinctive or ecov < 0.34)
+            ):
                 dropped += 1
                 continue
 
@@ -1158,7 +1295,7 @@ def filter_irrelevant_hits(
                 continue
 
             # 11. Absolute minimum relevance floor (rejects accidental deep-body/URL substring hits)
-            if rel < 0.14 and not is_image_verified:
+            if rel < 0.16 and not is_image_verified:
                 dropped += 1
                 continue
 
@@ -1167,6 +1304,10 @@ def filter_irrelevant_hits(
         h.extra["authority_label"] = prof.label
         h.extra["authority_score"] = round(prof.score, 3)
         h.extra["relevance_cov"] = round(cov, 3)
+        if has_distinctive:
+            h.extra["anchor_coverage"] = round(ecov, 3)
+        if matched_dist:
+            h.extra["matched_anchors"] = matched_dist[:5]
         if h.rerank_score is None:
             h.rerank_score = round(rel, 4)
         kept.append(h)
@@ -1177,7 +1318,10 @@ def filter_irrelevant_hits(
             if h.final_score <= 0:
                 rel_s = h.rerank_score if h.rerank_score is not None else 0.5
                 fused_norm = min(1.0, h.fused_score / max_fused) if h.fused_score > 0 else 0.0
-                h.final_score = round(min(1.0, 0.72 * rel_s + 0.28 * fused_norm), 4)
+                # Multiplicatively gate fused_norm by relevance so low-relevance rank-1 provider hits
+                # never get artificially inflated above 0.35+.
+                eff_fused = fused_norm * min(1.0, rel_s / 0.45)
+                h.final_score = round(min(1.0, 0.76 * rel_s + 0.24 * eff_fused), 4)
 
     return kept, dropped
 

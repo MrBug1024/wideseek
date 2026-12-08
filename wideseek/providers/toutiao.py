@@ -12,7 +12,7 @@ import re
 from datetime import datetime, timezone
 
 from ..cache import cache_get, cache_set
-from ..http import get_client
+from ..http import get_client, get_stateless_client
 from ..keywords import web_query
 from ..models import ParsedQuery, SearchHit, guess_category
 from ..utils import strip_html
@@ -126,44 +126,40 @@ def _extract_toutiao_items(html: str, limit: int) -> list[dict]:
 class ToutiaoProvider(SearchProvider):
     name = "toutiao"
     vertical = "web"
-    min_interval = 0.4
+    min_interval = 0.15
 
-    def __init__(self, timeout: float = 8.0):
+    def __init__(self, timeout: float = 5.5):
         self.timeout = timeout
 
     async def search(self, pq: ParsedQuery, limit: int) -> list[SearchHit]:
         # Best suited for Chinese / mixed queries
         if pq.lang and pq.lang != "zh" and not re.search(r"[\u4e00-\u9fff]", pq.search_query):
             return []
-        q = web_query(pq.search_query, max_words=6)
+        q = web_query(pq.search_query, max_words=8)
         if pq.include_domains and len(pq.include_domains) <= 2:
             q = f"{q} {' '.join(d.replace('www.', '') for d in pq.include_domains)}"
-        ck = "tt:v1:" + hashlib.md5(f"{q}:{limit}".encode("utf-8")).hexdigest()
+        ck = "tt:v2:" + hashlib.md5(f"{q}:{limit}".encode("utf-8")).hexdigest()
         cached = cache_get(ck)
         if isinstance(cached, list):
             items = cached
         else:
             await self.throttle_async()
             try:
-                # Stateless request (no cookie jar) ensures Toutiao serves SSR JSON rather than SPA shell
-                import httpx
-
-                async with httpx.AsyncClient(
-                    timeout=self.timeout,
-                    follow_redirects=True,
+                # Warm stateless client (rejects Set-Cookie) ensures Toutiao serves SSR JSON without TLS cold-start
+                hc = await get_stateless_client()
+                r = await hc.get(
+                    "https://so.toutiao.com/search",
+                    params={"dvpf": "pc", "source": "input", "keyword": q},
                     headers={
                         "User-Agent": _CHROME_UA,
                         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
                         "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
                     },
-                ) as hc:
-                    r = await hc.get(
-                        "https://so.toutiao.com/search",
-                        params={"dvpf": "pc", "source": "input", "keyword": q},
-                    )
-                    if r.status_code != 200 or not r.text:
-                        return []
-                    items = _extract_toutiao_items(r.text, max(limit, 12))
+                    timeout=self.timeout,
+                )
+                if r.status_code != 200 or not r.text:
+                    return []
+                items = _extract_toutiao_items(r.text, max(limit, 12))
             except Exception as e:  # noqa: BLE001
                 log.debug("toutiao search failed for %r: %s", q, e)
                 return []

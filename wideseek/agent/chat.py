@@ -60,8 +60,8 @@ AGENT_TOOLS: list[dict[str, Any]] = [
                     "mode": {
                         "type": "string",
                         "enum": ["fast", "auto", "deep"],
-                        "default": "fast",
-                        "description": "fast=instant precision-filtered & canonical-deduped search; auto=adds livecrawl+LLM rerank; deep=multi-hop deep search following buried citations & follow-up entities.",
+                        "default": "auto",
+                        "description": "auto=fast livecrawl + multi-anchor verification + automatic buried-clue excavation (default); fast=snippet-only instant search; deep=full multi-hop LLM-planned citation & subpage excavation.",
                     },
                     "category": {
                         "type": "string",
@@ -451,11 +451,13 @@ class SearchAgent:
             "You have access to precision web tools (`web_search`, `read_webpage`, `visual_search`, `search_images`, `search_videos`).\n\n"
             "Core search principles (Broad · Deep · Precise):\n"
             "1. MANDATORY LIVE GROUNDING: WideSeek is a live Web Search Agent (like Exa / Perplexity). For EVERY factual, technical, documentation, version, product, news, person, company, or research question, you MUST call `web_search` (or `read_webpage` if a URL is given) FIRST so your answer is grounded in live verified sources with `[1][2]` citations. ONLY skip tools for trivial greetings like '你好' or 'hello'.\n"
-            "2. Search with surgical precision — NEVER spam vague or redundant queries:\n"
+            "2. Search with surgical precision & high speed — NEVER spam vague or redundant queries:\n"
             "   - Start with 1-2 crisp, high-signal keyword queries (2-6 words, NO conversational filler). Write them in the SAME language as the CURRENT request; only add an English variant when the target anchor itself is English (e.g. vLLM, SGLang, PyTorch) or the user explicitly asks for overseas/English sources.\n"
+            "   - `web_search` (mode='auto') ALREADY live-crawls top primary pages, auto-excavates verified canonical entity aliases & buried citations, strictly eliminates off-topic noise, collapses reposts, and returns multi-passage verified evidence. Aim to finish in 1-2 steps: as soon as you have verified facts from >=3 solid sources, synthesize the final answer IMMEDIATELY instead of fishing for redundant year/title permutations.\n"
+            "   - ONLY call `search_images` or `search_videos` when the user EXPLICITLY asks for photos, pictures, portraits, diagrams, or videos.\n"
             "   - NEVER translate domestic Chinese local SME/company names or domestic Chinese person names into literal English/Pinyin (e.g. NEVER invent 'Guiyang Youchuang Office Commercial Management Co Ltd') unless the user explicitly asks for overseas/LinkedIn profiles.\n"
             "   - ALWAYS keep the core target entity (company brand / person name / technical identifier) in every follow-up query; NEVER strip it down to vague generic fragments like '贵阳 创办' or chase unrelated companies that appear in noisy results.\n"
-            "   - WideSeek automatically routes to the right sources, filters irrelevant noise, and deduplicates reposts to canonical origins. If 2-3 targeted queries return 0 genuine matches for a niche/private entity, stop promptly and report transparently rather than looping.\n"
+            "   - If 2 targeted queries return 0 genuine matches for a niche/private entity, stop promptly and report transparently rather than looping.\n"
             "3. Go deep when it matters:\n"
             "   - Call `read_webpage` on the 1-2 MOST AUTHORITATIVE primary URLs (official docs, GitHub, paper, original report) whenever snippets lack exact numbers, specs, tables, or dates.\n"
             "   - If the user attaches a photo or asks about an image URL, inspect every visual detail (text/watermarks/logos/entities) and trace all related public facts across the web.\n"
@@ -498,9 +500,10 @@ class SearchAgent:
                     # Avoid nested deep-search fanout inside multi-step Agent loops unless explicitly single-called
                     search_mode = "auto" if (req_mode == "deep" and mode == "deep") else req_mode
                 else:
-                    # Agent itself is multi-step: in UI "深度多跳" (mode="deep"), upgrade each search to
-                    # precision LLM-reranked "auto" (zero grade-0 noise!) instead of nested 80-query explosion.
-                    search_mode = "auto" if mode == "deep" else ("fast" if mode == "auto" else mode)
+                    # Default to precision 'auto' (livecrawl + multi-anchor verification + zero-LLM auto-excavation);
+                    # only use snippet-only 'fast' when the caller explicitly selected fast mode.
+                    search_mode = "fast" if mode == "fast" else "auto"
+                use_llm_rerank = mode == "deep" or req_mode == "deep"
                 req_cat = args.get("category") or default_category
                 resp = await orch.search(
                     SearchRequest(
@@ -518,6 +521,7 @@ class SearchAgent:
                         dedup_canonical=True,
                         strict_filter=True,
                         livecrawl="fallback" if search_mode in ("deep", "auto") else "never",
+                        use_llm=use_llm_rerank,
                         skip_qu_llm=True,
                     )
                 )
@@ -525,17 +529,19 @@ class SearchAgent:
                 obs_rows = []
                 for r in resp.results:
                     # Hard quality admission gate into Agent evidence pool
-                    if (r.get("extra") or {}).get("llm_grade") == 0 or float(r.get("score") or 0) < 0.22:
+                    if (r.get("extra") or {}).get("llm_grade") == 0 or float(r.get("score") or 0) < 0.26:
                         continue
                     sid = pool.upsert(r)
                     imgs = [im.get("url") for im in ((r.get("media") or {}).get("images") or [])[:2] if im.get("url")]
                     auth = r.get("authority") or {}
+                    hls = [h_s.strip() for h_s in (r.get("highlights") or []) if isinstance(h_s, str) and h_s.strip()]
+                    evidence_snip = " | ".join(hls[:3])[:760] if hls else (r.get("snippet") or "")[:450]
                     obs_rows.append(
                         {
                             "source_id": f"[{sid}]",
                             "title": r.get("title") or "",
                             "url": r.get("url") or "",
-                            "snippet": (r.get("highlights") or [r.get("snippet") or ""])[0][:360],
+                            "snippet": evidence_snip,
                             "published_date": r.get("published_date"),
                             "score": r.get("score"),
                             "authority": auth.get("label") if isinstance(auth, dict) else None,
@@ -544,6 +550,11 @@ class SearchAgent:
                             **({"images": imgs} if imgs else {}),
                         }
                     )
+                discovered_aliases: list[str] = []
+                for tr in resp.deep_trace or []:
+                    for al in tr.get("verified_aliases") or []:
+                        if isinstance(al, str) and al not in discovered_aliases:
+                            discovered_aliases.append(al)
                 ms = int((time.time() - t0) * 1000)
                 obs = json.dumps(
                     {
@@ -553,6 +564,7 @@ class SearchAgent:
                         "total_found": len(obs_rows),
                         "deduped_reposts": resp.deduped_count,
                         "filtered_noise": resp.filtered_noise_count,
+                        **({"verified_aliases": discovered_aliases} if discovered_aliases else {}),
                         "results": obs_rows,
                     },
                     ensure_ascii=False,
@@ -568,6 +580,7 @@ class SearchAgent:
                     "deduped": resp.deduped_count,
                     "filtered": resp.filtered_noise_count,
                     "providers": resp.providers_used,
+                    "verified_aliases": discovered_aliases,
                     "ms": ms,
                 }
 
@@ -877,7 +890,13 @@ class SearchAgent:
         anchored_prev = 0  # anchored searches already executed in EARLIER steps
         exploration_used = 0
 
-        for step in range(1, self.MAX_STEPS + 1):
+        mode_step_cap = 2 if mode == "fast" else (3 if mode == "auto" else self.MAX_STEPS)
+        eff_max_steps = min(self.MAX_STEPS, mode_step_cap)
+        soft_time_budget = 26.0 if mode in ("fast", "auto") else 55.0
+
+        for step in range(1, eff_max_steps + 1):
+            if step >= 2 and pool.items and (time.time() - t0) >= soft_time_budget:
+                break
             yield {
                 "type": "status",
                 "stage": "thinking",
@@ -1036,6 +1055,7 @@ class SearchAgent:
                 call_memo[key] = step
                 to_run.append(idx)
 
+            prev_pool_count = len(pool.items)
             ran = await asyncio.gather(
                 *(
                     self._exec_tool(
@@ -1052,6 +1072,7 @@ class SearchAgent:
             )
             ran_by_idx = dict(zip(to_run, ran))
             exec_results = [ran_by_idx.get(i) or skipped[i] for i in range(len(parsed_calls))]
+            added_sources = len(pool.items) - prev_pool_count
 
             for pc, (_obs, meta) in zip(parsed_calls, exec_results):
                 if pc["name"] == "read_webpage" and meta.get("failed"):
@@ -1059,6 +1080,52 @@ class SearchAgent:
                     dom = _domain_of(u)
                     if dom:
                         unreadable_domains.setdefault(dom, u)
+
+            # Evidence-grounded alias harvest: when verified hits in pool reveal the user's target's
+            # full canonical legal name or official spec ID (e.g. "人和数据" -> "贵州人和致远数据服务有限责任公司",
+            # "Python 3.13 无 GIL" -> "PEP 703"), register those verified aliases on ``intent`` so follow-up
+            # queries stay 100% faithful without getting shredded or falsely blocked.
+            if intent is not None and intent.enforceable:
+                new_aliases: list[str] = []
+                for _obs, meta in exec_results:
+                    for al in meta.get("verified_aliases") or []:
+                        if isinstance(al, str):
+                            new_aliases.append(al)
+                if pool.items:
+                    from ..retrieval.quality import (
+                        _COMPOUND_BRAND_SUFFIXES_Q,
+                        _NON_ALNUM_CJK_RE,
+                        _SPACED_SPEC_RE,
+                        _anchor_matches_text,
+                        extract_zh_company_info,
+                    )
+
+                    brand_stems = [
+                        a[:2]
+                        for a in intent.anchors
+                        if (len(a) == 4 and any(a.endswith(sfx) for sfx in _COMPOUND_BRAND_SUFFIXES_Q))
+                        or bool(re.fullmatch(r"[\u4e00-\u9fff]{2,4}", a))
+                    ]
+                    for it in pool.items[-8:]:
+                        if float(it.get("score") or 0) < 0.45:
+                            continue
+                        blob = f"{it.get('title') or ''} {it.get('snippet') or ''} {(it.get('text') or '')[:800]}"
+                        blob_low = blob.lower()
+                        blob_norm = _NON_ALNUM_CJK_RE.sub("", blob_low)
+                        matched_cnt = sum(
+                            1 for a in intent.anchors if _anchor_matches_text(a, blob_low, blob_norm, False)
+                        )
+                        if matched_cnt < min(2, len(intent.anchors)) and matched_cnt == 0:
+                            continue
+                        for comp in extract_zh_company_info(blob):
+                            if brand_stems and any(st in comp["brand"] or st in comp["full"] for st in brand_stems):
+                                new_aliases.append(comp["full"])
+                                if len(comp["brand"]) >= 2:
+                                    new_aliases.append(comp["brand"])
+                        for m_sp in _SPACED_SPEC_RE.finditer(blob):
+                            new_aliases.append(f"{m_sp.group(1).upper()} {m_sp.group(2)}")
+                if new_aliases:
+                    intent = intent.with_verified_aliases(new_aliases)
 
             # Stall guard: a step that produced no new information means the model is looping
             if not to_run and drift_strikes and drift_strikes < self.MAX_DRIFT_STRIKES and pool.items == []:
@@ -1080,6 +1147,13 @@ class SearchAgent:
                 )
             else:
                 llm_msgs_note = None
+                strong_pool_cnt = sum(1 for it in pool.items if float(it.get("score") or 0) >= 0.50)
+                if mode in ("fast", "auto") and step >= 2 and strong_pool_cnt >= 4 and added_sources <= 1:
+                    force_answer = True
+                    llm_msgs_note = (
+                        "You already have solid verified evidence in the sources above and the latest step added "
+                        "minimal new information. Stop calling tools and write the complete final answer with [N] citations now."
+                    )
 
             for idx_pc, (pc, (obs_str, meta)) in enumerate(zip(parsed_calls, exec_results)):
                 if idx_pc in drift_notes:

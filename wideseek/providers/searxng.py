@@ -263,24 +263,28 @@ class SearxngProvider(SearchProvider):
         if time.monotonic() < self._down_until:
             return []
         primary_q = web_query(pq.search_query)
-        hits, reachable = await self._search(pq, limit, primary_q, variant="", pageno=pageno)
-        if not reachable:
-            self._down_until = time.monotonic() + 5.0
-            return []
+        tasks = [self._search(pq, limit, primary_q, variant="", pageno=pageno)]
 
         # Secondary @en query ONLY when the English variant has real topical substance
         variant = english_variant(pq.search_query)
         has_cjk = bool(re.search(r"[\u4e00-\u9fff]", pq.search_query))
         if has_cjk and _worth_en_variant(pq.search_query, primary_q, variant):
-            more, _ = await self._search(pq, limit, variant, variant="@en", lang="en-US", pageno=pageno)
-            hits += more
+            tasks.append(self._search(pq, limit, variant, variant="@en", lang="en-US", pageno=pageno))
 
         # Clean single-word category hint only for explicit vertical categories where it helps
         if pq.explicit_category and pq.category in _CATEGORY_QUERY_HINT and not pq.include_domains:
             hint = _CATEGORY_QUERY_HINT[pq.category]
             if hint.lower() not in primary_q.lower():
-                v_hits, _ = await self._search(pq, limit, f"{primary_q} {hint}", variant="@cat", pageno=pageno)
-                hits += v_hits
+                tasks.append(self._search(pq, limit, f"{primary_q} {hint}", variant="@cat", pageno=pageno))
+
+        results = await asyncio.gather(*tasks)
+        primary_hits, reachable = results[0]
+        if not reachable:
+            self._down_until = time.monotonic() + 5.0
+            return []
+        hits = list(primary_hits)
+        for more_hits, _ in results[1:]:
+            hits.extend(more_hits)
         return hits
 
     async def _search(
@@ -330,24 +334,8 @@ class SearxngProvider(SearchProvider):
             log.warning("searxng%s returned nothing for %r", variant, query)
             return [], False
         unresp = data.get("unresponsive_engines") or []
-        broken = [
-            u for u in unresp if isinstance(u, list) and len(u) > 1 and u[1] not in ("timeout",) and "bing" in str(u[0])
-        ]
-        if broken and not any(r.get("engine") == "bing" for r in data.get("results", [])):
-            await asyncio.sleep(0.8)
-            data = (
-                await fetch_json(
-                    f"{self.base_url}/search",
-                    params={**params, "pn": params["pageno"]},
-                    headers={"Accept": "application/json"},
-                    timeout=self.timeout,
-                    retries=0,
-                    cache_key=None,
-                )
-            ) or data
-            unresp = data.get("unresponsive_engines") or []
         if unresp:
-            log.info("searxng unresponsive engines: %s", [u[0] if isinstance(u, list) else u for u in unresp])
+            log.debug("searxng unresponsive engines: %s", [u[0] if isinstance(u, list) else u for u in unresp])
 
         by_engine: dict[str, list[dict]] = {}
         is_ko = (lang or "").startswith("ko")

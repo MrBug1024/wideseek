@@ -17,6 +17,7 @@ log = logging.getLogger("wideseek.llm")
 
 _THINK_RE = re.compile(r"<think>.*?</think>\s*", re.DOTALL | re.IGNORECASE)
 _NON_CHAT_RE = re.compile(r"(embed|rerank|bge-reranker|whisper|tts|moderation)", re.IGNORECASE)
+_FLASH_MODEL_RE = re.compile(r"(flash|highspeed|turbo|mini|lite|haiku)", re.IGNORECASE)
 
 
 def strip_thinking(txt: str) -> str:
@@ -36,10 +37,15 @@ class LLMClient:
         self.api_key = s.llm_api_key or "none"
         self.catalog_url = s.model_catalog_url or (f"{self.base_url.rstrip('/')}/models" if self.base_url else None)
         self.configured_model = None if (not s.llm_model or s.llm_model.lower() == "auto") else s.llm_model
+        self.configured_fast_model = (
+            None if (not s.fast_llm_model or s.fast_llm_model.lower() == "auto") else s.fast_llm_model
+        )
         self._resolved_model: str | None = self.configured_model
+        self._resolved_fast_model: str | None = self.configured_fast_model
         self.temperature = s.llm_temperature
         self.enable_thinking = s.llm_enable_thinking
         self._supports_thinking_kwarg: bool = True
+        self._supports_reasoning_effort: bool = True
         self._supports_json_mode: bool = True
         self._catalog_cache: list[dict[str, Any]] = []
         self._catalog_ts: float = 0.0
@@ -54,6 +60,16 @@ class LLMClient:
     @property
     def model(self) -> str | None:
         return self._resolved_model or self.configured_model
+
+    @property
+    def fast_model(self) -> str | None:
+        """Fast flash-tier model for low-latency JSON micro-tasks (QU, listwise rerank, hop-2 planner)."""
+        if self._resolved_fast_model:
+            return self._resolved_fast_model
+        cur = self.model
+        if cur and _FLASH_MODEL_RE.search(cur):
+            return cur
+        return cur
 
     @classmethod
     def get(cls) -> LLMClient:
@@ -103,10 +119,14 @@ class LLMClient:
                             models.append({"id": item, "display_name": item, "type": "chat"})
                 self._catalog_cache = models
                 self._catalog_ts = time.monotonic()
+                chat_models = [m["id"] for m in models if not _NON_CHAT_RE.search(m["id"])]
                 if not self._resolved_model and models:
-                    chat_models = [m["id"] for m in models if not _NON_CHAT_RE.search(m["id"])]
                     self._resolved_model = chat_models[0] if chat_models else models[0]["id"]
                     log.info("auto-selected remote LLM model from catalog: %s", self._resolved_model)
+                if not self._resolved_fast_model and chat_models:
+                    flash_cands = [mid for mid in chat_models if _FLASH_MODEL_RE.search(mid)]
+                    if flash_cands:
+                        self._resolved_fast_model = flash_cands[0]
             except Exception as e:  # noqa: BLE001
                 log.warning("model catalog discovery failed (%s): %s", self.catalog_url, e)
             return self._catalog_cache
@@ -124,10 +144,37 @@ class LLMClient:
         )
 
     def _build_extra_body(self, enable_thinking: bool | None) -> dict[str, Any] | None:
-        if not self._supports_thinking_kwarg:
-            return None
         think = self.enable_thinking if enable_thinking is None else enable_thinking
-        return {"chat_template_kwargs": {"enable_thinking": bool(think)}}
+        eb: dict[str, Any] = {}
+        if not think and self._supports_reasoning_effort:
+            # OpenAI / DeepSeek / Volcengine standard: disables hidden reasoning_content tokens (2-3x faster)
+            eb["reasoning_effort"] = "none"
+        if self._supports_thinking_kwarg:
+            eb["chat_template_kwargs"] = {"enable_thinking": bool(think)}
+        return eb or None
+
+    def _strip_rejected_param(self, msg: str, kwargs: dict[str, Any]) -> bool:
+        """Mutate ``kwargs`` and compatibility flags to recover from strict OpenAI-compatible 400 errors."""
+        if "reasoning_effort" in msg and isinstance(kwargs.get("extra_body"), dict) and "reasoning_effort" in kwargs["extra_body"]:
+            self._supports_reasoning_effort = False
+            kwargs["extra_body"].pop("reasoning_effort", None)
+            if not kwargs["extra_body"]:
+                kwargs.pop("extra_body", None)
+            return True
+        if "chat_template_kwargs" in msg and isinstance(kwargs.get("extra_body"), dict) and "chat_template_kwargs" in kwargs["extra_body"]:
+            self._supports_thinking_kwarg = False
+            kwargs["extra_body"].pop("chat_template_kwargs", None)
+            if not kwargs["extra_body"]:
+                kwargs.pop("extra_body", None)
+            return True
+        if any(k in msg for k in ("response_format", "json_object", "text.format")) and "response_format" in kwargs:
+            self._supports_json_mode = False
+            kwargs.pop("response_format", None)
+            return True
+        if "temperature" in msg and ("only 1" in msg or "must be 1" in msg) and kwargs.get("temperature") != 1.0:
+            kwargs["temperature"] = 1.0
+            return True
+        return False
 
     # ------------------------------------------------------------------ completions
     async def chat(
@@ -155,24 +202,16 @@ class LLMClient:
         if extra_body:
             kwargs["extra_body"] = extra_body
         eff_timeout = timeout or get_settings().llm_timeout
-        try:
-            r = await asyncio.wait_for(self.client.chat.completions.create(**kwargs), timeout=eff_timeout)
-            return strip_thinking(r.choices[0].message.content or "")
-        except Exception as e:
-            msg = str(e).lower()
-            # Graceful compatibility fallback for strict OpenAI servers
-            if "chat_template_kwargs" in msg and "extra_body" in kwargs:
-                self._supports_thinking_kwarg = False
-                kwargs.pop("extra_body", None)
+        for _attempt in range(3):
+            try:
                 r = await asyncio.wait_for(self.client.chat.completions.create(**kwargs), timeout=eff_timeout)
                 return strip_thinking(r.choices[0].message.content or "")
-            if "response_format" in msg and "response_format" in kwargs:
-                self._supports_json_mode = False
-                kwargs.pop("response_format", None)
-                r = await asyncio.wait_for(self.client.chat.completions.create(**kwargs), timeout=eff_timeout)
-                return strip_thinking(r.choices[0].message.content or "")
-            log.warning("llm call failed: %s", e)
-            raise
+            except Exception as e:
+                if _attempt < 2 and self._strip_rejected_param(str(e).lower(), kwargs):
+                    continue
+                log.warning("llm call failed: %s", e)
+                raise
+        raise RuntimeError("llm call failed after retries")
 
     async def chat_with_tools(
         self,
@@ -201,17 +240,17 @@ class LLMClient:
         if extra_body:
             kwargs["extra_body"] = extra_body
         eff_timeout = timeout or get_settings().llm_timeout
-        try:
-            r = await asyncio.wait_for(self.client.chat.completions.create(**kwargs), timeout=eff_timeout)
-        except Exception as e:
-            msg = str(e).lower()
-            if "chat_template_kwargs" in msg and "extra_body" in kwargs:
-                self._supports_thinking_kwarg = False
-                kwargs.pop("extra_body", None)
+        r = None
+        for _attempt in range(3):
+            try:
                 r = await asyncio.wait_for(self.client.chat.completions.create(**kwargs), timeout=eff_timeout)
-            else:
+                break
+            except Exception as e:
+                if _attempt < 2 and self._strip_rejected_param(str(e).lower(), kwargs):
+                    continue
                 log.warning("llm tool call failed: %s", e)
                 raise
+        assert r is not None
         choice = r.choices[0]
         m = choice.message
         parsed_calls: list[dict[str, Any]] = []
@@ -275,15 +314,16 @@ class LLMClient:
         extra_body = self._build_extra_body(enable_thinking)
         if extra_body:
             kwargs["extra_body"] = extra_body
-        try:
-            stream = await self.client.chat.completions.create(**kwargs)
-        except Exception as e:
-            if "chat_template_kwargs" in str(e).lower() and "extra_body" in kwargs:
-                self._supports_thinking_kwarg = False
-                kwargs.pop("extra_body", None)
+        stream = None
+        for _attempt in range(3):
+            try:
                 stream = await self.client.chat.completions.create(**kwargs)
-            else:
+                break
+            except Exception as e:
+                if _attempt < 2 and self._strip_rejected_param(str(e).lower(), kwargs):
+                    continue
                 raise
+        assert stream is not None
         in_think = False
         async for chunk in stream:
             choices = chunk.choices

@@ -4,7 +4,6 @@ data/
 logs/
 *.log
 # vendored SearXNG (setup script clones it)
-third_party/
 # python
 __pycache__/
 *.pyc

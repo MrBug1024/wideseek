@@ -127,15 +127,22 @@ def detect_lang(text: str) -> str | None:
     if cjk > len(letters) * 0.15:
         return "zh"
     if cjk == 0 and len(text) < 8:
-        return None
+        return "en" if all(ch.isascii() for ch in letters) else None
+    # Short pure-ASCII technical queries ("Python 3.13 PEP 703", "vLLM SGLang") get misclassified
+    # as Welsh ("cy") / Afrikaans ("af") / Dutch ("nl") by character-ngram langdetect.
+    if cjk == 0 and all(ch.isascii() for ch in letters) and len(text) <= 56:
+        return "en"
     try:
         from langdetect import DetectorFactory, detect
 
         DetectorFactory.seed = 0
         code = detect(text)
-        return code.split("-")[0]
+        base = code.split("-")[0]
+        if all(ch.isascii() for ch in letters) and base in {"cy", "af", "nl", "ro", "so", "tl", "sw", "ca", "da", "no", "sv"}:
+            return "en"
+        return base
     except Exception:
-        return None
+        return "en" if all(ch.isascii() for ch in letters) else None
 
 
 # --------------------------------------------------------------------------- dates

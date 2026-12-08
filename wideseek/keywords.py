@@ -37,14 +37,23 @@ def english_part(query: str) -> tuple[str, str]:
 def extract_keywords(query: str, topk: int = 6) -> tuple[str, ...]:
     q = _operators.sub(" ", query)
     jieba.setLogLevel(60)
-    # jieba's TF-IDF works well for Chinese; for Latin scripts keep alphanumeric tokens ourselves
+    # Preserve high-signal Latin technical identifiers alongside Chinese TF-IDF keywords so
+    # mixed queries ("Python 3.13 大模型推理优化框架推荐 PEP 703") never lose version/model IDs.
     zh_tags = [t for t in jieba.analyse.extract_tags(q, topK=topk * 2, withWeight=False) if re.search(r"[\u4e00-\u9fff]", t)]
-    zh_tags = [t for t in zh_tags if t not in _STOP_ZH and len(t) > 1][:topk]
+    zh_tags = [t for t in zh_tags if t not in _STOP_ZH and len(t) > 1]
     en_tokens = [t.lower() for t in _TOKEN.findall(q) if not re.search(r"[\u4e00-\u9fff]", t)]
     en_tokens = [t for t in en_tokens if t not in _STOP_EN and len(t) > 1]
-    # de-dup preserving order
+    # Interleave high-IDF Latin identifiers early if both scripts are present
     seen, out = set(), []
-    for t in zh_tags + en_tokens:
+    merged: list[str] = []
+    if zh_tags and en_tokens:
+        # Guarantee at least up to 3 Latin identifiers survive alongside Chinese tags
+        head_en = en_tokens[: min(3, max(1, topk // 2))]
+        head_zh = zh_tags[: max(1, topk - len(head_en))]
+        merged = head_zh + head_en + zh_tags[len(head_zh) :] + en_tokens[len(head_en) :]
+    else:
+        merged = zh_tags + en_tokens
+    for t in merged:
         if t not in seen:
             seen.add(t)
             out.append(t)

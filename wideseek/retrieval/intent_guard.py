@@ -116,15 +116,18 @@ _NEUTRAL_FACETS: set[str] = {
     "phone", "email", "location", "history", "trend", "trends", "roadmap", "pros", "cons", "performance",
     "speed", "latency", "throughput", "security", "vulnerability", "cve", "patch", "patches", "alternative",
     "alternatives", "replacement", "migration", "faq", "cheatsheet", "reference", "api", "sdk", "cli",
-    # corporate registry facets: these say WHICH attribute of the company is wanted,
-    # never WHICH company - dropping them is what made "法人" searches fail.
+    # corporate registry & executive/document facets: these say WHICH attribute of the target is wanted,
+    # never WHICH target - dropping them is what made "法人" or "副总经理" searches fail.
     "法人", "法定代表人", "法人代表", "法定代表", "代表", "股东", "高管", "董监高", "主要人员",
-    "董事长", "总经理", "监事", "董事", "实控人", "实际控制人", "受益所有人", "创始人", "合伙人",
+    "董事长", "总经理", "副总经理", "副总", "经理", "总监", "主管", "负责人", "成员", "总裁", "副总裁", "监事", "董事", "实控人", "实际控制人",
+    "受益所有人", "创始人", "联合创始人", "合伙人", "执行董事", "党支部书记", "党委书记", "书记",
+    "主任", "院长", "教授", "研究员", "博士", "工程师", "架构师", "科学家", "专家", "校友", "专访", "访谈", "演讲", "发言",
     "注册资本", "实缴资本", "注册资金", "经营范围", "统一社会信用代码", "信用代码", "成立日期",
     "工商信息", "工商登记", "工商", "企业信息", "公司简介", "股权结构", "股权穿透", "对外投资",
     "分公司", "子公司", "控股", "参股", "法律诉讼", "行政处罚", "经营异常", "被执行人", "失信",
     "参保人数", "年报", "企业年报", "上市", "股票代码", "证券代码", "融资", "估值", "官网",
     "营业执照", "注册地址", "经营地址", "企业类型", "所属行业", "人员规模", "核准日期",
+    "公告", "公示", "批复", "通知", "中标", "招标", "备案", "原文", "全文", "说明书", "规范", "标准",
     "legal", "representative", "shareholder", "shareholders", "registered", "capital", "business",
     "scope", "incorporation", "established", "registry", "registration", "credit", "code",
     "subsidiary", "branch", "lawsuit", "litigation", "penalty", "annual", "report", "ipo", "ticker",
@@ -160,7 +163,11 @@ _PLACE_TOKENS: set[str] = {
     "turkey", "egypt", "europe", "asia",
 }
 
-# Distinctive technical identifiers: vLLM, SGLang, GPT-4, DeepSeek-R1, PEP703, SU7, Llama3.1 ...
+# Distinctive technical identifiers: PEP 703, RFC 9110, vLLM, SGLang, GPT-4, DeepSeek-R1, SU7, Llama 3.1 ...
+_SPACED_TECH_ID_RE = re.compile(
+    r"\b(?:PEP|RFC|ISO|IEEE|CVE|HIP|EIP|SIP|BIP|JEP|SRFI)[-\s]?\d{1,6}(?:-\d{1,6})?\b",
+    re.I,
+)
 _LATIN_IDENT_RE = re.compile(
     r"\b(?:[A-Za-z][A-Za-z0-9]*(?:[-_.+][A-Za-z0-9]+)+"  # hyphen/dot compounds: GPT-4, DeepSeek-R1
     r"|[a-z]+[A-Z][A-Za-z0-9]*"  # camelCase: vLLM, SGLang, iPhone
@@ -170,6 +177,9 @@ _LATIN_IDENT_RE = re.compile(
 _LATIN_WORD_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
 _QUOTED_RE = re.compile(r'["“《「]([^"”》」]{2,40})["”》」]')
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+_COMPOUND_BRAND_SUFFIXES = (
+    "数据", "科技", "办公", "软件", "集团", "智能", "生物", "医药", "网络", "传媒", "医疗", "资本",
+)
 
 
 def _norm(text: str) -> str:
@@ -199,6 +209,9 @@ class IntentSpec:
     companies: tuple[dict[str, str], ...] = ()
     # Facet words the user actually asked for ("法人", "注册资本", "价格" ...).
     facets: tuple[str, ...] = ()
+    # Verified co-referent entity aliases discovered from live multi-anchor hits (e.g. full legal
+    # name "贵州人和致远数据服务有限责任公司" discovered for short brand "人和数据").
+    verified_aliases: tuple[str, ...] = ()
 
     @property
     def primary(self) -> str | None:
@@ -213,6 +226,30 @@ class IntentSpec:
         if self.anchors:
             return " / ".join(self.anchors[:4])
         return " / ".join(self.tokens[:4])
+
+    def with_verified_aliases(self, aliases: list[str] | tuple[str, ...]) -> IntentSpec:
+        """Return an updated IntentSpec permitting verified co-referent aliases of the user's target."""
+        cleaned: list[str] = list(self.verified_aliases)
+        seen = {_norm(x) for x in cleaned if _norm(x)}
+        for a in aliases:
+            v = (a or "").strip()
+            n = _norm(v)
+            if len(v) >= 2 and n and n not in seen:
+                seen.add(n)
+                cleaned.append(v)
+        if len(cleaned) == len(self.verified_aliases):
+            return self
+        return IntentSpec(
+            question=self.question,
+            anchors=self.anchors,
+            soft_terms=self.soft_terms,
+            quoted=self.quoted,
+            source=self.source,
+            tokens=self.tokens,
+            companies=self.companies,
+            facets=self.facets,
+            verified_aliases=tuple(cleaned[:10]),
+        )
 
 
 @dataclass(frozen=True)
@@ -250,6 +287,9 @@ _CORP_FACETS = {
 _ZH_NON_NAME_CHARS = set("他她它我你这那哪谁什怎吗呢的了是在和与及或把被让给从到为以于而但就也都还又很太更最")
 
 
+_ZH_PARTICLE_EDGE_CHARS = set("的了着过吗呢吧啊哦嘛")
+
+
 def _is_cjk_anchor(tok: str) -> bool:
     if len(tok) < 2 or tok in _ZH_STOPWORDS or tok in _GENERIC_LOW_IDF:
         return False
@@ -257,10 +297,13 @@ def _is_cjk_anchor(tok: str) -> bool:
         return False  # "法人"/"法定代表" describe an attribute, never the target
     if all(ch in _ZH_FUNCTION_CHARS for ch in tok):
         return False
-    # Reject fragments that merely glue a function word onto a generic noun ("的照片", "的区别")
-    if tok[0] in _ZH_FUNCTION_CHARS or tok[-1] in _ZH_FUNCTION_CHARS:
+    # Reject 2-char grammatical particle fragments ("他的", "去了", "好的") without killing real brands ("华为", "阿里", "人和", "中兴")
+    if len(tok) == 2 and (tok[0] in _ZH_PARTICLE_EDGE_CHARS or tok[-1] in _ZH_PARTICLE_EDGE_CHARS):
+        return False
+    # Reject 3+ char fragments that merely glue a function word onto a generic noun ("的照片", "的区别")
+    if len(tok) >= 3 and (tok[0] in _ZH_FUNCTION_CHARS or tok[-1] in _ZH_FUNCTION_CHARS):
         core = tok.strip("".join(_ZH_FUNCTION_CHARS))
-        if len(core) < 2 or core in _ZH_STOPWORDS or core in _GENERIC_LOW_IDF:
+        if len(core) < 2 or core in _ZH_STOPWORDS or core in _GENERIC_LOW_IDF or core in _NEUTRAL_FACETS:
             return False
     return True
 
@@ -342,8 +385,16 @@ def _build_intent_one(text: str, *, source: str) -> IntentSpec:
             if not any(facet in f for f in facets):
                 facets.append(facet)
 
-    # 3. Distinctive technical identifiers / product names.
+    # 3. Distinctive technical identifiers / product names (including spaced specs like PEP 703, RFC 9110).
+    spaced_spans: list[tuple[int, int]] = []
+    for m in _SPACED_TECH_ID_RE.finditer(raw):
+        tok = re.sub(r"\s+", " ", m.group(0)).strip()
+        if _is_latin_anchor(tok):
+            _add(anchors, tok)
+            spaced_spans.append(m.span())
     for m in _LATIN_IDENT_RE.finditer(raw):
+        if any( m.start() >= s0 and m.end() <= s1 for s0, s1 in spaced_spans):
+            continue
         tok = m.group(0)
         if _is_latin_anchor(tok):
             _add(anchors, tok)
@@ -353,17 +404,39 @@ def _build_intent_one(text: str, *, source: str) -> IntentSpec:
     cleaned = _TYPE_CUE_STRIP_RE.sub(" ", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
 
+    # 3b. Compound short Chinese brand names (e.g. "人和数据" in "人和数据江南", "优创办公" in "优创办公 法人")
+    #     when NOT already part of a full 有限公司 legal name. Prevents jieba from shredding brand+suffix.
+    _brand_bad_chars = set("他她它我你这那哪谁什怎吗呢吧啊的了着过")
+    compound_spans: list[str] = []
+    for sfx in _COMPOUND_BRAND_SUFFIXES:
+        for m_cb in re.finditer(rf"([\u4e00-\u9fff]{{2}}){sfx}", raw):
+            cand_brand = m_cb.group(0)
+            stem = m_cb.group(1)
+            if any(cand_brand in full for full in company_full):
+                continue
+            if any(ch in _brand_bad_chars for ch in stem):
+                continue
+            if stem in _PLACE_TOKENS or not _is_cjk_anchor(stem):
+                continue
+            _add(anchors, cand_brand)
+            compound_spans.append(cand_brand)
+
     # 4. Topic nouns and person/brand names from the segmented question.
+    spaced_words_low = {w.lower() for s0, s1 in spaced_spans for w in _LATIN_WORD_RE.findall(raw[s0:s1])}
     for tok in _cut(cleaned):
         if _CJK_RE.search(tok):
             if len(tok) < 2:
                 continue
             if any(tok in full or full in tok for full in company_full):
                 continue  # already captured via the company brand
+            if any(tok in cb for cb in compound_spans):
+                continue  # already captured via compound brand
             if _is_cjk_anchor(tok):
                 _add(anchors, tok)
         else:
             for w in _LATIN_WORD_RE.findall(tok):
+                if w.lower() in spaced_words_low:
+                    continue
                 if _is_latin_anchor(w) and (len(w) >= 3 or w.lower() not in _EN_STOPWORDS):
                     _add(anchors, w)
 
@@ -407,6 +480,20 @@ def _build_intent_one(text: str, *, source: str) -> IntentSpec:
     )
 
 
+def _anchor_in_query(anchor: str, query_raw: str, qn: str) -> bool:
+    an = _norm(anchor)
+    if not an:
+        return False
+    if an in qn:
+        return True
+    # Allow verified legal-name expansion of a compound short brand: e.g. "人和数据" matches "人和致远数据"
+    if len(anchor) == 4 and any(anchor.endswith(sfx) for sfx in _COMPOUND_BRAND_SUFFIXES):
+        stem, sfx = anchor[:2], anchor[2:]
+        if re.search(rf"{re.escape(stem)}[\u4e00-\u9fff]{{0,4}}{re.escape(sfx)}", query_raw):
+            return True
+    return False
+
+
 def query_faithfulness(query: str, intent: IntentSpec) -> Faithfulness:
     """Judge whether ``query`` still searches for the user's intent."""
     qn = _norm(query)
@@ -415,7 +502,10 @@ def query_faithfulness(query: str, intent: IntentSpec) -> Faithfulness:
     if not intent.enforceable:
         return Faithfulness(ok=True, coverage=1.0)
 
-    matched = tuple(a for a in intent.anchors if _norm(a) in qn)
+    matched = tuple(a for a in intent.anchors if _anchor_in_query(a, query, qn))
+    if not matched and intent.verified_aliases:
+        if any(_norm(va) in qn for va in intent.verified_aliases if _norm(va)):
+            matched = (intent.anchors[0],) if intent.anchors else ("verified_alias",)
     missing = tuple(a for a in intent.anchors if a not in matched)
     coverage = (len(matched) / len(intent.anchors)) if intent.anchors else 1.0
 
@@ -437,23 +527,10 @@ def query_faithfulness(query: str, intent: IntentSpec) -> Faithfulness:
 
 
 def _foreign_terms(query: str, intent: IntentSpec) -> list[str]:
-    """Terms in ``query`` that the user never wrote AND that would change the SUBJECT.
-
-    Deliberately conservative — only high-confidence subject swaps are stripped:
-
-    * a place the user did not mention ("北京" -> "上海" silently re-targets a search),
-    * a Chinese corporate brand from a full company name the user did not mention,
-    * a quoted phrase the user did not write,
-    * a Chinese topic word the user did not mention (Chinese has no capitalisation signal,
-      so an unknown CJK token is far more likely to be a different subject than a facet).
-
-    Latin terms are NEVER stripped: "PEP 703", "PagedAttention" or "inference optimization"
-    are concepts/aliases of the same subject, and stripping them would destroy recall.
-    They are still held to the anchor requirement in :func:`guard_query`, so a query that
-    abandons the user's target is rebuilt rather than executed.
-    """
+    """Terms in ``query`` that the user never wrote AND that would change the SUBJECT."""
     question_norm = _norm(intent.question)
     anchor_norm = _norm(" ".join(intent.anchors))
+    alias_norm = _norm(" ".join(intent.verified_aliases))
     q_intent = _build_intent_one(query, source="query")
 
     foreign: list[str] = []
@@ -465,8 +542,8 @@ def _foreign_terms(query: str, intent: IntentSpec) -> list[str]:
         if not n or n in seen:
             return
         seen.add(n)
-        if n in question_norm or n in anchor_norm:
-            return  # the user wrote it
+        if n in question_norm or n in anchor_norm or (alias_norm and n in alias_norm):
+            return  # the user wrote it or it is an evidence-verified co-referent alias
         if t in _NEUTRAL_FACETS or t.lower() in _NEUTRAL_FACETS:
             return  # only says which facet / platform, never what the target is
         foreign.append(t)
@@ -499,34 +576,26 @@ def _foreign_terms(query: str, intent: IntentSpec) -> list[str]:
 _SEG_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_\-.+#]*|[\u4e00-\u9fff]+|\S")
 
 
-def _segments(text: str) -> list[str]:
-    """Split into safe units: Latin words/operators stay whole, CJK runs go through jieba.
-
-    String surgery on Chinese is what turned "法定代表人" into "人" — a term must be removed
-    whole or not at all, so we always work on tokens.
-    """
-    out: list[str] = []
-    for m in _SEG_RE.finditer(text):
-        seg = m.group(0)
-        if _CJK_RE.search(seg):
-            out.extend(_cut(seg))
-        else:
-            out.append(seg)
-    return out
-
-
 def _strip_terms(query: str, terms: list[str], intent: IntentSpec | None = None) -> str:
-    """Remove foreign terms WITHOUT ever cutting a word in half."""
+    """Remove foreign terms WITHOUT ever cutting a word in half or inserting spaces inside CJK words."""
     if not terms:
         return query
     foreign = {_norm(t) for t in terms if _norm(t)}
+    question_norm = _norm(intent.question) if intent else ""
     anchor_norms = [_norm(a) for a in (intent.anchors if intent else ()) if _norm(a)]
-    protected = {_norm(c["full"]) for c in (intent.companies if intent else ()) if _norm(c.get("full", ""))}
-    # A full legal name inside the QUERY is one indivisible unit: never tokenize it apart, or
-    # "贵阳优创办公商业管理有限公司" degrades into "优 创办 公 商业 管理 有限公司".
-    query_companies = [c["full"] for c in extract_zh_company_info(query)]
-    for full in query_companies:
-        protected.add(_norm(full))
+    intent_brands = {_norm(c.get("brand", "")) for c in (intent.companies if intent else ()) if _norm(c.get("brand", ""))}
+    intent_fulls = {_norm(c.get("full", "")) for c in (intent.companies if intent else ()) if _norm(c.get("full", ""))}
+    alias_norms = {_norm(a) for a in (intent.verified_aliases if intent else ()) if _norm(a)}
+    protected = set(intent_fulls) | set(alias_norms) | set(anchor_norms)
+
+    # Protect a full legal company name in the query ONLY if it belongs to the user's target company/alias!
+    allowed_query_companies: list[str] = []
+    for c in extract_zh_company_info(query):
+        fn = _norm(c["full"])
+        bn = _norm(c["brand"])
+        if fn in intent_fulls or bn in intent_brands or fn in alias_norms or any(bn and bn == a for a in anchor_norms):
+            protected.add(fn)
+            allowed_query_companies.append(c["full"])
 
     operators: list[str] = []
     body = query
@@ -534,28 +603,80 @@ def _strip_terms(query: str, terms: list[str], intent: IntentSpec | None = None)
         operators.append(m.group(0))
     body = _OPERATOR_RE.sub(" ", body)
 
-    kept: list[str] = []
-    # Pull protected full company names out of the body first so they survive as one token.
-    for full in sorted(query_companies, key=len, reverse=True):
+    kept_chunks: list[str] = []
+    for full in sorted(allowed_query_companies, key=len, reverse=True):
         if full in body:
             body = body.replace(full, " ")
-            kept.append(full)
-    for tok in _segments(body):
-        n = _norm(tok)
-        if not n:
-            continue
-        # Never drop anything that carries the user's own anchor or company name.
-        if any(a in n for a in anchor_norms) or any(p in n or n in p for p in protected if p):
-            kept.append(tok)
-            continue
-        if n in foreign or any(f in n for f in foreign):
-            continue
-        # A token that is only part of a foreign term (e.g. "人和" inside "人和致远").
-        if len(n) >= 2 and any(n in f for f in foreign):
-            continue
-        kept.append(tok)
+            kept_chunks.append(full)
 
-    out = " ".join(kept + operators)
+    # Protect literal anchors & verified aliases before jieba segmentation
+    protected_literals = sorted(
+        {a for a in ((intent.anchors if intent else ()) + (intent.verified_aliases if intent else ())) if len(a) >= 2 and _CJK_RE.search(a)},
+        key=len,
+        reverse=True,
+    )
+
+    for raw_chunk in body.split():
+        cn = _norm(raw_chunk)
+        if not cn:
+            continue
+        if cn in protected or raw_chunk in _NEUTRAL_FACETS or raw_chunk.lower() in _NEUTRAL_FACETS:
+            kept_chunks.append(raw_chunk)
+            continue
+        # Process mixed/CJK chunk while re-joining contiguous CJK survivors WITHOUT spaces
+        chunk_parts: list[str] = []
+        for m in _SEG_RE.finditer(raw_chunk):
+            seg = m.group(0)
+            if not _CJK_RE.search(seg):
+                sn = _norm(seg)
+                if not sn:
+                    chunk_parts.append(seg)
+                elif sn in foreign or any(f in sn for f in foreign):
+                    continue
+                else:
+                    chunk_parts.append(seg)
+                continue
+
+            # Replace protected literals with placeholders so jieba never cuts an anchor apart
+            placeholders: dict[str, str] = {}
+            work = seg
+            for idx_p, lit in enumerate(protected_literals):
+                if lit in work:
+                    ph = f"\ue000{idx_p}\ue001"
+                    placeholders[ph] = lit
+                    work = work.replace(lit, f" {ph} ")
+
+            cjk_survivors: list[str] = []
+            for sub in work.split():
+                if sub in placeholders:
+                    cjk_survivors.append(placeholders[sub])
+                    continue
+                for tok in _cut(sub):
+                    n = _norm(tok)
+                    if not n:
+                        continue
+                    user_wrote_it = bool(question_norm and n in question_norm) or any(
+                        a in n or (len(n) >= 2 and n in a) for a in anchor_norms
+                    )
+                    if user_wrote_it and n not in foreign:
+                        cjk_survivors.append(tok)
+                        continue
+                    if any(p in n or (len(n) >= 2 and n in p) for p in intent_fulls | alias_norms if p) and n not in foreign:
+                        cjk_survivors.append(tok)
+                        continue
+                    if n in foreign or any(f in n for f in foreign):
+                        continue
+                    if len(n) >= 2 and any(n in f for f in foreign):
+                        continue
+                    cjk_survivors.append(tok)
+            if cjk_survivors:
+                chunk_parts.append("".join(cjk_survivors))
+
+        rebuilt_chunk = "".join(chunk_parts).strip(" '\"“”")
+        if _norm(rebuilt_chunk):
+            kept_chunks.append(rebuilt_chunk)
+
+    out = " ".join(kept_chunks + operators)
     return re.sub(r"\s+", " ", out).strip(" ,，。?!？！、;；")
 
 

@@ -5,13 +5,13 @@ with graded 0-3 remote LLM listwise re-ranking (or an optional remote ``/rerank`
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 
-import httpx
-
 from ..config import get_settings
 from ..extraction.chunker import split_sentences
+from ..http import get_client
 from ..keywords import tokenize_for_match
 from ..models import ParsedQuery, SearchHit
 from .fusion import is_corp_directory_domain, wants_corp_registry
@@ -118,14 +118,15 @@ async def remote_rerank_scores(query: str, documents: list[str]) -> list[float] 
     if s.reranker_api_key:
         headers["Authorization"] = f"Bearer {s.reranker_api_key}"
     try:
-        async with httpx.AsyncClient(timeout=10.0) as hc:
-            r = await hc.post(
-                url,
-                headers=headers,
-                json={"model": s.reranker_model, "query": query, "documents": documents},
-            )
-            r.raise_for_status()
-            data = r.json()
+        hc = await get_client()
+        r = await hc.post(
+            url,
+            headers=headers,
+            json={"model": s.reranker_model, "query": query, "documents": documents},
+            timeout=6.5,
+        )
+        r.raise_for_status()
+        data = r.json()
         scores = [0.0] * len(documents)
         for item in data.get("results") or data.get("data") or []:
             idx = item.get("index")
@@ -184,10 +185,17 @@ async def rerank(
             h.final_score = round(min(1.0, 0.68 * lex_sc + 0.32 * fused_norm), 4)
         head.sort(key=lambda h: -h.final_score)
 
-        # 3. Remote LLM graded relevance reranking (fast & compact, top 12 candidates)
+        # 3. Remote LLM graded relevance reranking (fast, cached & bypassed when few unambiguous verified hits)
         if llm and s.llm_configured and s.llm_rerank and len(head) >= 2:
-            head[:12] = await llm_rerank(pq.original if pq else clean_q, head[:12], pq=pq)
-            head.sort(key=lambda h: -h.final_score)
+            # Fast-path bypass: if strict multi-anchor filtering already produced a compact set of
+            # cleanly verified hits (<=6 with full anchor coverage & lexical score >= 0.45, or <=4 >= 0.45),
+            # skip the remote LLM rerank round-trip to save 1.5-3.5s without losing precision.
+            all_strong_lex = all((h.rerank_score or 0.0) >= 0.45 for h in head)
+            all_full_anchor = all(float(h.extra.get("anchor_coverage", 1.0)) >= 1.0 for h in head)
+            bypass = (len(head) <= 4 and all_strong_lex) or (len(head) <= 6 and all_strong_lex and all_full_anchor)
+            if not bypass:
+                head[:8] = await llm_rerank(pq.original if pq else clean_q, head[:8], pq=pq)
+                head.sort(key=lambda h: -h.final_score)
 
     for h in tail:
         h.final_score = min(1.0, h.fused_score * 0.5)
@@ -213,8 +221,8 @@ async def llm_rerank(query: str, hits: list[SearchHit], *, pq: ParsedQuery | Non
         if (h.media or {}).get("images"):
             tags.append(f"img:{len(h.media['images'])}")
         tag_str = f" [{' '.join(tags)}]" if tags else ""
-        snip = (h.snippet or (h.text or ""))[:135].replace("\n", " ")
-        lines.append(f"[{i}] {h.title[:82]}{tag_str} | {url_domain(h.url)} | {snip}")
+        snip = (h.snippet or (h.text or ""))[:105].replace("\n", " ")
+        lines.append(f"[{i}] {h.title[:78]}{tag_str} | {url_domain(h.url)} | {snip}")
     items = "\n".join(lines)
     ent_note = f"Entities: {', '.join(pq.core_entities)}\n" if (pq and pq.core_entities) else ""
     prompt = (
@@ -225,12 +233,19 @@ async def llm_rerank(query: str, hits: list[SearchHit], *, pq: ParsedQuery | Non
         'Return compact JSON only: {"grades":[{"i":0,"s":3},...]}\n'
         f"Query: {query}\n{ent_note}{items}"
     )
+    sig = "|".join(f"{h.norm_url}:{(h.snippet or '')[:48]}" for h in hits)
+    ck = "llm_rr:v2:" + hashlib.md5(f"{query}||{sig}".encode("utf-8")).hexdigest()
     try:
-        data = await LLMClient.get().chat_json(
+        client = LLMClient.get()
+        fast_m = getattr(client, "fast_model", None)
+        data = await client.chat_json(
             [{"role": "system", "content": "Output strict compact JSON only."}, {"role": "user", "content": prompt}],
+            cache_key=ck,
+            cache_ttl=3600 * 6,
+            model=fast_m,
             temperature=0.0,
-            timeout=14.0,
-            max_tokens=220,
+            timeout=5.0,
+            max_tokens=400,
             enable_thinking=False,
         )
     except Exception as e:  # noqa: BLE001
@@ -304,6 +319,17 @@ async def llm_rerank(query: str, hits: list[SearchHit], *, pq: ParsedQuery | Non
 
 
 # --------------------------------------------------------------------------- highlights
+_BOILERPLATE_SENT_RE = re.compile(
+    r"(设为首页|使用百度前必读|京ICP证|ICP备\d+号|All Rights Reserved|Copyright\s*©|点击查看|扫码关注|下载APP|打开APP)",
+    re.I,
+)
+_FACT_DENSITY_RE = re.compile(
+    r"(\d{4}\s*年|\d+(?:\.\d+)?%|\d+(?:\.\d+)?\s*(?:万|亿|倍|ms|GB|MB|TB|x|tokens)|"
+    r"法定代表人|创始人|副总经理|董事长|提出|架构|支持|实现|propose|introduce|benchmark|throughput|latency)",
+    re.I,
+)
+
+
 def make_highlights(text: str, query: str, max_chars: int = 300, max_items: int = 3) -> list[str]:
     if not text:
         return []
@@ -315,13 +341,20 @@ def make_highlights(text: str, query: str, max_chars: int = 300, max_items: int 
         return [sents[0][:max_chars]]
     scored = []
     for i, sent in enumerate(sents):
-        low = sent.lower()
-        cov = sum(1 for t in terms if t in low) / len(terms)
-        if cov == 0:
+        s_clean = sent.strip()
+        if len(s_clean) < 12 or _BOILERPLATE_SENT_RE.search(s_clean):
             continue
-        pos_bonus = 0.15 * (1 - min(i, 40) / 40.0)
-        length_ok = 0.1 if 40 <= len(sent) <= max_chars else 0.0
-        scored.append((cov + pos_bonus + length_ok, i, sent))
+        low = s_clean.lower()
+        matched_cnt = sum(1 for t in terms if t in low)
+        if matched_cnt == 0:
+            continue
+        cov = matched_cnt / len(terms)
+        # Heavily reward deep buried passages where MULTIPLE query anchors co-occur with concrete facts
+        cooccur_bonus = 0.28 if (len(terms) >= 2 and matched_cnt >= min(len(terms), 2)) else 0.0
+        fact_bonus = 0.12 if _FACT_DENSITY_RE.search(s_clean) else 0.0
+        pos_bonus = 0.08 * (1 - min(i, 60) / 60.0)
+        length_ok = 0.10 if 35 <= len(s_clean) <= max_chars else 0.0
+        scored.append((cov + cooccur_bonus + fact_bonus + pos_bonus + length_ok, i, s_clean))
     if not scored:
         return [text[:max_chars]]
     scored.sort(key=lambda x: (-x[0], x[1]))

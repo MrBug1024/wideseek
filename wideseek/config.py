@@ -82,7 +82,7 @@ class Settings(BaseSettings):
     # ------------------------------------------------------------------ metasearch (SearXNG)
     searxng_enabled: bool = True
     searxng_url: str = "http://127.0.0.1:8888"
-    searxng_timeout: float = 9.5
+    searxng_timeout: float = 5.0
     searxng_categories: list[str] = Field(default_factory=lambda: ["general"])
     searxng_page_size: int = 40
 
@@ -97,12 +97,17 @@ class Settings(BaseSettings):
             "wikipedia": True,
             "google_news": True,
             "stackoverflow": True,
+            "juejin": True,
             "csdn": True,
             "v2ex": True,
             "huggingface": True,
             "pubmed": True,
             "arxiv": True,
             "github": True,
+            "github_issues": True,
+            "packages": True,
+            "crossref": True,
+            "archive_org": True,
             "hackernews": True,
             "semantic_scholar": True,
             "openalex": True,
@@ -112,7 +117,7 @@ class Settings(BaseSettings):
     github_token: str | None = None
     semantic_scholar_api_key: str | None = None
     contact_email: str | None = None
-    provider_timeout: float = 8.0
+    provider_timeout: float = 5.0
     vertical_results_per_provider: int = 8
 
     # ------------------------------------------------------------------ Qdrant vector/BM25 store
@@ -129,6 +134,7 @@ class Settings(BaseSettings):
     llm_base_url: str | None = None
     llm_api_key: str | None = None
     llm_model: str | None = None  # None or "auto" -> auto-discovered from model_catalog_url
+    fast_llm_model: str | None = None  # optional lightweight flash model for QU/rerank/hop2 JSON micro-tasks
     llm_timeout: float = 60.0
     llm_temperature: float = 0.2
     llm_enable_thinking: bool = False
@@ -168,10 +174,16 @@ class Settings(BaseSettings):
             "stackoverflow": 1.0,
             "huggingface": 1.0,
             "pubmed": 1.05,
+            "juejin": 0.98,
+            "github_issues": 0.96,
+            "packages": 0.98,
+            "crossref": 1.0,
+            "archive_org": 0.90,
             "csdn": 0.85,
             "v2ex": 0.80,
             # web engines (SearXNG); "<engine>@en" lists inherit the base weight
             "searxng:google": 1.30,
+            "searxng:duckduckgo": 1.22,
             "searxng:brave.news": 1.15,
             "searxng:naver": 0.85,
             "searxng:sogou": 1.0,
@@ -183,7 +195,6 @@ class Settings(BaseSettings):
             "searxng:quark": 0.85,
             "searxng:mojeek": 0.85,
             "searxng:wikipedia": 1.0,
-            "searxng:duckduckgo": 1.0,
             "searxng:brave": 1.0,
             # SearXNG vertical engines
             "searxng:bing news": 0.9,
@@ -213,13 +224,13 @@ class Settings(BaseSettings):
             "neural": 1.05,
         }
     )
-    multi_source_boost: float = 0.08
+    multi_source_boost: float = 0.014
 
     # ------------------------------------------------------------------ live crawl / enrichment
     livecrawl_default: str = "fallback"  # never | fallback | preferred
     enrich_top_k: int = 6
-    enrich_time_budget: float = 3.5
-    fetch_timeout: float = 6.0
+    enrich_time_budget: float = 2.2
+    fetch_timeout: float = 4.0
     fetch_max_bytes: int = 3_000_000
     fetch_concurrency: int = 12
     fetch_user_agent: str = (
@@ -262,6 +273,7 @@ class Settings(BaseSettings):
             "llm_base_url",
             "llm_api_key",
             "llm_model",
+            "fast_llm_model",
             "embedding_model",
             "embedding_base_url",
             "embedding_api_key",

@@ -50,7 +50,7 @@ class StackExchangeProvider(SearchProvider):
                 "pagesize": min(limit, 10),
             },
             timeout=self.timeout,
-            retries=1,
+            retries=0,
             cache_key=ck,
             cache_ttl=3600,
         )

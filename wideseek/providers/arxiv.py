@@ -30,7 +30,7 @@ def build_query(query: str, max_terms: int = 5) -> str:
 class ArxivProvider(SearchProvider):
     name = "arxiv"
     vertical = "academic"
-    min_interval = 1.0  # arXiv asks for >= 3s between bulk calls; sporadic use is fine with 1s
+    min_interval = 0.4  # polite rate-limiting without blocking parallel sub-queries
 
     def __init__(self, timeout: float = 10.0):
         self.timeout = timeout

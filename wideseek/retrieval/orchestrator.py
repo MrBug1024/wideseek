@@ -19,8 +19,10 @@ from ..keywords import tokenize_for_match
 from ..models import ParsedQuery, SearchHit, guess_category
 from ..providers.registry import Registry
 from ..utils import normalize_url, parse_date, to_iso, truncate_chars, url_domain
+from .deep_dig import discover_verified_clues
 from .fusion import fuse_with_stats
-from .quality import deduplicate_canonical
+from .intent_guard import build_intent
+from .quality import deduplicate_canonical, filter_irrelevant_hits
 from .query_understanding import QueryUnderstanding
 from .rerank import make_highlights, rerank, with_highlights
 
@@ -81,7 +83,7 @@ class SearchRequest:
                 self.pageno,
             )
         )
-        return "search:v5:" + hashlib.md5(raw.encode("utf-8")).hexdigest()
+        return "search:v6:" + hashlib.md5(raw.encode("utf-8")).hexdigest()
 
 
 @dataclass
@@ -241,11 +243,158 @@ class Orchestrator:
         for h in head:
             if h.text:
                 h.snippet = h.snippet or h.text[: s.highlight_max_chars]
-        # Post-enrichment canonical dedup catches identical bodies behind rewritten headlines
+        # Post-enrichment full-body relevance re-verification & canonical dedup
+        if req.strict_filter and need_fetch and head:
+            head, post_body_noise = filter_irrelevant_hits(head, pq, strict=True)
+            filtered_noise_count += post_body_noise
         if req.dedup_canonical and need_fetch and len(head) >= 2:
             head, body_dups = deduplicate_canonical(head, pq)
             deduped_count += body_dups
         timings["enrich"] = int((time.time() - t) * 1000)
+
+        # 4b. Adaptive clue-driven micro-excavation in 'auto' mode ----------------------
+        # When Hop-1 discovers a verified canonical alias (e.g. full registered company name
+        # from a short brand, or official PEP/RFC/arXiv ID) or surface hits are sparse (<3),
+        # automatically run a fast zero-LLM parallel micro-dig for buried primary pages!
+        auto_deep_trace: list[dict[str, Any]] = []
+        if (
+            mode == "auto"
+            and req.pageno == 1
+            and livecrawl != "never"
+            and not (req.include_domains or req.exclude_domains)
+        ):
+            orig_intent = build_intent(pq.original)
+            clues = discover_verified_clues(pq, head, orig_intent, max_queries=1, max_links=2)
+            want_micro_dig = (
+                (bool(clues.verified_aliases) and len(head) < max(5, req.num_results))
+                or (len(head) < min(3, req.num_results) and bool(clues.followup_queries or clues.buried_links))
+            )
+            if want_micro_dig and (clues.followup_queries or clues.buried_links):
+                t_dig = time.time()
+                dig_tasks: list[Any] = []
+                fq_list = clues.followup_queries[:1]
+                drill_list = [lk["url"] for lk in clues.buried_links[:2] if lk.get("url")]
+                for fq in fq_list:
+                    sub_pq = ParsedQuery(
+                        original=pq.original,
+                        search_query=fq,
+                        neural_queries=[fq],
+                        category=pq.category,
+                        explicit_category=pq.explicit_category,
+                        lang=pq.lang,
+                        start_date=pq.start_date,
+                        end_date=pq.end_date,
+                        verticals=pq.verticals,
+                        intent=pq.intent,
+                        core_entities=pq.core_entities,
+                        want_repos=pq.want_repos,
+                    )
+                    dig_provs = self.registry.for_query(sub_pq)
+                    # Keep micro-dig blazing fast: core web/local sources + domain-matched structured sources
+                    _fast_dig_allow = {"searxng", "toutiao", "seznam", "neural"}
+                    if any(v in (pq.verticals or []) for v in ("code", "docs", "academic")):
+                        _fast_dig_allow |= {"github", "github_issues", "juejin", "packages", "arxiv", "crossref", "wikipedia"}
+                    focused_dig = [p for p in dig_provs if getattr(p, "name", "") in _fast_dig_allow] or dig_provs[:4]
+                    dig_tasks.append(self._gather(focused_dig, sub_pq, min(per_provider, 8), 1))
+                if drill_list:
+                    dig_tasks.append(fetch_many(drill_list, timeout=2.0, respect_robots=False))
+                dig_res = await asyncio.gather(*dig_tasks, return_exceptions=True)
+
+                extra_lists: dict[str, list[SearchHit]] = {}
+                for idx_fq, _fq in enumerate(fq_list):
+                    rd = dig_res[idx_fq]
+                    if isinstance(rd, dict):
+                        for src, rows in rd.items():
+                            extra_lists[f"{src}@dig_{idx_fq}"] = rows
+                drilled_hits: list[SearchHit] = []
+                if drill_list:
+                    fps = dig_res[-1]
+                    if isinstance(fps, list):
+                        ok_pairs = [(u_c, fp) for u_c, fp in zip(drill_list, fps) if fp.ok]
+                        exs = await asyncio.gather(*(asyncio.to_thread(extract_page, fp) for _, fp in ok_pairs))
+                        for (u_c, fp), ex in zip(ok_pairs, exs):
+                            if not ex.ok:
+                                continue
+                            fu = fp.final_url or u_c
+                            drilled_hits.append(
+                                SearchHit(
+                                    url=fu,
+                                    title=ex.title or fu,
+                                    snippet=truncate_chars(ex.description or ex.text, 340),
+                                    source="deep_citation",
+                                    sources=["deep_citation"],
+                                    score=0.88,
+                                    fused_score=0.055,
+                                    published_date=parse_date(ex.published_date) if ex.published_date else None,
+                                    category=guess_category(fu, ex.title, ex.text[:300]),
+                                    lang=ex.lang,
+                                    author=ex.author,
+                                    text=ex.text,
+                                    media=ex.compact_media(),
+                                    links=ex.compact_links(max_citations=8, max_subpages=8),
+                                    outline=ex.outline[:16],
+                                    extra={"deep_hop": 2},
+                                )
+                            )
+                if drilled_hits:
+                    extra_lists["deep_citation"] = drilled_hits
+
+                if any(extra_lists.values()):
+                    enriched_map = {h.norm_url: h for h in head + drilled_hits if h.text}
+                    merged_lists = {**lists, **extra_lists}
+                    providers_used = list(dict.fromkeys(src.split("@")[0] for src, rows in merged_lists.items() if rows))
+                    total_candidates = sum(len(v) for v in merged_lists.values())
+                    pq_dig = ParsedQuery(
+                        original=pq.original,
+                        search_query=pq.search_query,
+                        neural_queries=list(dict.fromkeys(list(pq.neural_queries or []) + fq_list)),
+                        category=pq.category,
+                        explicit_category=pq.explicit_category,
+                        lang=pq.lang,
+                        start_date=pq.start_date,
+                        end_date=pq.end_date,
+                        include_domains=pq.include_domains,
+                        exclude_domains=pq.exclude_domains,
+                        verticals=pq.verticals,
+                        intent=pq.intent,
+                        core_entities=pq.core_entities,
+                        want_repos=pq.want_repos,
+                    )
+                    new_cands, dig_stats = fuse_with_stats(
+                        merged_lists,
+                        pq_dig,
+                        limit=max(s.rerank_candidates, req.num_results * 2),
+                        dedup_canonical=req.dedup_canonical,
+                        strict_filter=req.strict_filter,
+                    )
+                    for h in new_cands:
+                        prev = enriched_map.get(h.norm_url)
+                        if prev:
+                            h.merge(prev)
+                    deduped_count = max(deduped_count, dig_stats["deduped_count"])
+                    filtered_noise_count = max(filtered_noise_count, dig_stats["filtered_noise_count"])
+                    need_dig_en = [
+                        h for h in new_cands[: min(3, req.num_results)] if not h.text and len(h.snippet or "") < 120
+                    ][:2]
+                    if need_dig_en:
+                        await self._enrich(need_dig_en, timeout=1.1)
+                    if req.strict_filter and new_cands:
+                        new_cands, dig_post_noise = filter_irrelevant_hits(new_cands, pq, strict=True)
+                        filtered_noise_count += dig_post_noise
+                    if req.dedup_canonical and len(new_cands) >= 2:
+                        new_cands, dig_dups = deduplicate_canonical(new_cands, pq)
+                        deduped_count += dig_dups
+                    if new_cands:
+                        head = new_cands[: req.num_results * 2]
+                    auto_deep_trace.append(
+                        {
+                            "stage": "auto_excavate",
+                            "verified_aliases": clues.verified_aliases,
+                            "followup_queries": fq_list,
+                            "drilled_urls": [h.url for h in drilled_hits],
+                        }
+                    )
+                timings["auto_excavate"] = int((time.time() - t_dig) * 1000)
 
         # 5. re-rank & strict grade-0 noise elimination ---------------------------------
         t = time.time()
@@ -307,6 +456,7 @@ class Orchestrator:
             total_candidates=total_candidates,
             deduped_count=deduped_count,
             filtered_noise_count=filtered_noise_count,
+            deep_trace=auto_deep_trace,
         )
         if req.debug:
             resp.resolved_query = {
@@ -441,11 +591,14 @@ class Orchestrator:
             }
         )
 
-        # 4. Hop-2 adaptive deep lead expansion (buried citations, subpages & new queries)
+        # 4. Hop-2 adaptive deep lead expansion (verified aliases, buried citations/PDFs/subpages & new queries)
         t = time.time()
+        clues = discover_verified_clues(pq, hop1_hits, orig_intent, max_queries=2, max_links=4)
+        if clues.verified_aliases:
+            orig_intent = orig_intent.with_verified_aliases(clues.verified_aliases)
         seen_urls = {h.norm_url for h in hop1_hits}
-        candidate_links: list[dict[str, str]] = []
-        seen_cand: set[str] = set()
+        candidate_links: list[dict[str, str]] = list(clues.buried_links)
+        seen_cand: set[str] = {normalize_url(x["url"]) for x in candidate_links if x.get("url")}
         for h in hop1_hits[:6]:
             for bucket in ("citations", "subpages"):
                 for item in ((h.links or {}).get(bucket) or [])[:6]:
@@ -456,8 +609,8 @@ class Orchestrator:
                     seen_cand.add(nu)
                     candidate_links.append({"url": u, "title": (item.get("title") or url_domain(u))[:100], "kind": bucket})
 
-        followup_queries: list[str] = []
-        drill_urls: list[str] = []
+        followup_queries: list[str] = list(clues.followup_queries)
+        drill_urls: list[str] = [x["url"] for x in clues.buried_links[:2] if x.get("url")]
         if s.llm_configured and (hop1_hits or candidate_links):
             from ..llm.client import LLMClient
 
@@ -466,11 +619,13 @@ class Orchestrator:
                 for h in hop1_hits[:6]
             ]
             link_lines = [f"[{i}] {lk['title']} ({lk['url'][:100]})" for i, lk in enumerate(candidate_links[:12])]
+            alias_note = f"Verified target aliases discovered: {clues.verified_aliases}\n" if clues.verified_aliases else ""
             plan_prompt = (
                 "You are a Deep Search planner for an AI Agent search engine.\n"
                 "Review Hop-1 findings and deeply linked candidate URLs. Decide how to dig DEEPER for authoritative primary facts that aren't fully covered yet.\n"
                 f"Original query: {req.query}\n"
-                f"Hop-1 queries already run: {hop1_queries}\n\n"
+                f"{alias_note}"
+                f"Hop-1 queries already run: {hop1_queries + followup_queries}\n\n"
                 "Hop-1 findings:\n" + ("\n".join(h1_lines) or "(none)") + "\n\n"
                 "Candidate linked primary pages/citations/subpages:\n" + ("\n".join(link_lines) or "(none)") + "\n\n"
                 "Return strict JSON only:\n"
@@ -478,31 +633,33 @@ class Orchestrator:
                 '"drill_indices": [0-3 indices from candidate links worth reading directly]}'
             )
             try:
-                plan = await LLMClient.get().chat_json(
+                client = LLMClient.get()
+                plan = await client.chat_json(
                     [{"role": "system", "content": "Output strict JSON only."}, {"role": "user", "content": plan_prompt}],
+                    model=getattr(client, "fast_model", None),
                     temperature=0.0,
-                    timeout=9.0,
-                    max_tokens=260,
+                    timeout=6.5,
+                    max_tokens=240,
                     enable_thinking=False,
                 )
                 if isinstance(plan, dict):
-                    seen_qs = {q.lower().strip() for q in hop1_queries}
+                    seen_qs = {q.lower().strip() for q in hop1_queries + followup_queries}
                     for fq in plan.get("followup_queries") or []:
                         fqs = str(fq).strip()
                         if len(fqs) < 2:
                             continue
-                        safe_q = _safe_followup(fqs)
+                        safe_q = guard_query(fqs, orig_intent)[0]
                         if safe_q and safe_q.lower() not in seen_qs:
                             seen_qs.add(safe_q.lower())
                             followup_queries.append(safe_q)
-                    followup_queries = followup_queries[:2]
+                    followup_queries = followup_queries[:3]
                     for idx in plan.get("drill_indices") or []:
                         if isinstance(idx, int) and 0 <= idx < len(candidate_links):
                             drill_urls.append(candidate_links[idx]["url"])
-                    drill_urls = list(dict.fromkeys(drill_urls))[:3]
+                    drill_urls = list(dict.fromkeys(drill_urls))[:4]
             except Exception as e:  # noqa: BLE001
                 log.debug("deep search hop-2 planner skipped: %s", e)
-        elif candidate_links:
+        elif candidate_links and not drill_urls:
             ranked_lk = self._rank_child_links(hop1_hits[0].url if hop1_hits else "", candidate_links, query=pq.search_query, limit=2)
             drill_urls = [x["url"] for x in ranked_lk if x.get("url")]
 
@@ -688,14 +845,17 @@ class Orchestrator:
         return pq
 
     async def _gather(self, providers, pq: ParsedQuery, limit: int, pageno: int = 1) -> dict[str, list[SearchHit]]:
+        if not providers:
+            return {}
         s = get_settings()
 
         async def run(p):
             try:
                 coro = p.search(pq, limit, pageno=pageno) if p.name == "searxng" else p.search(pq, limit)
-                return p.name, await asyncio.wait_for(
-                    coro, timeout=s.searxng_timeout + 2 if p.name == "searxng" else s.provider_timeout + 2
-                )
+                cap = min(s.searxng_timeout, 5.2) + 0.5 if p.name == "searxng" else min(s.provider_timeout, 5.0) + 0.5
+                return p.name, await asyncio.wait_for(coro, timeout=cap)
+            except asyncio.CancelledError:
+                return p.name, []
             except asyncio.TimeoutError:
                 log.warning("provider %s timed out", p.name)
                 return p.name, []
@@ -703,7 +863,42 @@ class Orchestrator:
                 log.warning("provider %s failed: %s", p.name, e)
                 return p.name, []
 
-        pairs = await asyncio.gather(*(run(p) for p in providers))
+        t_start = time.monotonic()
+        has_searxng = any(p.name == "searxng" for p in providers)
+        task_map = {asyncio.create_task(run(p)): p.name for p in providers}
+        pending = set(task_map.keys())
+        pairs: list[tuple[str, list[SearchHit]]] = []
+        raw_hits = 0
+        searxng_done = not has_searxng
+
+        # Straggler-proof progressive gather: never let a single slow/throttled secondary upstream
+        # stall the entire search once our primary engines already delivered ample candidates.
+        while pending:
+            done, pending = await asyncio.wait(pending, timeout=0.35, return_when=asyncio.FIRST_COMPLETED)
+            for tk in done:
+                pname, phits = tk.result()
+                pairs.append((pname, phits))
+                raw_hits += len(phits)
+                if pname == "searxng":
+                    searxng_done = True
+            elapsed = time.monotonic() - t_start
+            if (
+                pending
+                and searxng_done
+                and len(pairs) >= min(2, len(providers))
+                and raw_hits >= max(14, limit)
+                and elapsed >= 1.9
+            ):
+                grace_done, still_pending = await asyncio.wait(pending, timeout=0.30)
+                for tk in grace_done:
+                    pairs.append(tk.result())
+                for tk in still_pending:
+                    log.debug("cancelling slow straggler provider %s after %.2fs", task_map.get(tk), time.monotonic() - t_start)
+                    tk.cancel()
+                if still_pending:
+                    await asyncio.gather(*still_pending, return_exceptions=True)
+                break
+
         out: dict[str, list[SearchHit]] = {}
         for _, hits in pairs:
             groups: dict[str, list[SearchHit]] = {}
@@ -757,10 +952,23 @@ class Orchestrator:
             log.info("enrichment timed out")
         by_url = {normalize_url(p.final_url or p.url): p for p in pages}
         clf = CategoryClassifier.get()
-        for h in hits:
+        # Extract DOM/text across all fetched pages in parallel across the threadpool
+        ok_fps: list[tuple[int, Any]] = []
+        for idx_h, h in enumerate(hits):
             fp = by_url.get(h.norm_url) or by_url.get(normalize_url(h.url))
             if fp and fp.ok:
-                ex: Extracted = await asyncio.to_thread(extract_page, fp)
+                ok_fps.append((idx_h, fp))
+        extracted_list = (
+            await asyncio.gather(*(asyncio.to_thread(extract_page, fp) for _, fp in ok_fps))
+            if ok_fps
+            else []
+        )
+        ex_by_idx = {idx_h: (fp, ex) for (idx_h, fp), ex in zip(ok_fps, extracted_list)}
+
+        for idx_h, h in enumerate(hits):
+            pair = ex_by_idx.get(idx_h)
+            if pair is not None:
+                fp, ex = pair
                 if ex.ok:
                     h.text = ex.text
                     if not h.title or len(h.title) < 4:
@@ -887,6 +1095,7 @@ class Orchestrator:
                     "duplicate_count",
                     "also_seen_on",
                     "relevance_cov",
+                    "matched_anchors",
                     "deep_hop",
                 )
                 and v is not None
@@ -1002,13 +1211,13 @@ class Orchestrator:
         from ..indexing.classifier import CategoryClassifier
 
         t0 = time.time()
-        fp = await fetch_one(url, timeout=10.0, respect_robots=False)
+        fp = await fetch_one(url, timeout=6.5, respect_robots=False)
         ex: Extracted | None = None
         if fp.ok:
             ex = await asyncio.to_thread(extract_page, fp)
             # Clean fallback for public client-rendered JS SPA pages (e.g. React/Vue/Next.js docs)
             if (not ex.ok or len(ex.text) < 180) and fp.is_html and looks_like_spa_shell(fp.text()):
-                rendered = await fetch_rendered_dom(fp.final_url or url, timeout=12.0)
+                rendered = await fetch_rendered_dom(fp.final_url or url, timeout=7.5)
                 if rendered and rendered.ok:
                     rex = await asyncio.to_thread(extract_page, rendered)
                     if rex.ok and len(rex.text) > len(ex.text if ex else ""):

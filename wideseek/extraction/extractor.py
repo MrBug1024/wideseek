@@ -27,7 +27,9 @@ _VIDEO_EXT_RE = re.compile(r"\.(mp4|webm|m3u8|mov)(\?|$)", re.I)
 _AUDIO_EXT_RE = re.compile(r"\.(mp3|m4a|wav|ogg|flac|aac)(\?|$)", re.I)
 _FILE_EXT_RE = re.compile(r"\.(pdf|docx?|xlsx?|pptx?|csv|tsv|parquet|jsonl|zip|tar\.gz)(\?|$)", re.I)
 _SKIP_LINK_RE = re.compile(
-    r"(^javascript:|^mailto:|^tel:|^#|/login|/signin|/signup|/register|/logout|/cart|intent/tweet|sharer\.php|weibo\.com/share|beian\.miit\.gov\.cn|icp\.chinaz)",
+    r"(^javascript:|^mailto:|^tel:|^#|/login|/signin|/signup|/register|/logout|/cart|intent/tweet|sharer\.php|"
+    r"weibo\.com/share|beian\.miit\.gov\.cn|icp\.chinaz|baidu\.com/(?:duty|cache/sethelp|s\?)|"
+    r"(?:home|ir|help|e|jianyi)\.baidu\.com|sohu\.com/about|163\.com/special/.*about|sina\.com\.cn/intro)",
     re.I,
 )
 

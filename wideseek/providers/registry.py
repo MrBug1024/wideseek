@@ -7,6 +7,13 @@ from ..config import get_settings
 from ..models import ParsedQuery
 from .arxiv import ArxivProvider
 from .base import SearchProvider
+from .deep_sources import (
+    ArchiveOrgProvider,
+    CrossRefProvider,
+    GithubIssuesProvider,
+    JuejinProvider,
+    PackageRegistryProvider,
+)
 from .github import GithubProvider
 from .global_free import (
     HuggingFaceProvider,
@@ -54,14 +61,20 @@ _DOMAIN_PROVIDER_MAP: list[tuple[str, str]] = [
     ("arxiv.org", "arxiv"),
     ("semanticscholar.org", "semantic_scholar"),
     ("openalex.org", "openalex"),
+    ("doi.org", "crossref"),
     ("huggingface.co", "huggingface"),
     ("pubmed.ncbi.nlm.nih.gov", "pubmed"),
     ("ncbi.nlm.nih.gov", "pubmed"),
     ("stackoverflow.com", "stackoverflow"),
     ("stackexchange.com", "stackoverflow"),
     ("wikipedia.org", "wikipedia"),
+    ("juejin.cn", "juejin"),
     ("csdn.net", "csdn"),
     ("v2ex.com", "v2ex"),
+    ("pypi.org", "packages"),
+    ("npmjs.com", "packages"),
+    ("crates.io", "packages"),
+    ("archive.org", "archive_org"),
     ("news.ycombinator.com", "hackernews"),
     ("commons.wikimedia.org", "wikimedia_images"),
 ]
@@ -100,6 +113,8 @@ class Registry:
             p = WikipediaProvider(min(s.provider_timeout, 6.0))
         elif name == "stackoverflow":
             p = StackExchangeProvider(s.provider_timeout)
+        elif name == "juejin":
+            p = JuejinProvider(min(s.provider_timeout, 4.5))
         elif name == "csdn":
             p = CsdnProvider(s.provider_timeout)
         elif name == "v2ex":
@@ -111,9 +126,17 @@ class Registry:
         elif name == "google_news":
             p = GoogleNewsProvider(s.provider_timeout)
         elif name == "arxiv":
-            p = ArxivProvider()
+            p = ArxivProvider(min(s.provider_timeout + 1.5, 6.5))
         elif name == "github":
-            p = GithubProvider(s.github_token)
+            p = GithubProvider(s.github_token, min(s.provider_timeout, 5.0))
+        elif name == "github_issues":
+            p = GithubIssuesProvider(s.github_token, min(s.provider_timeout, 4.8))
+        elif name == "packages":
+            p = PackageRegistryProvider(min(s.provider_timeout, 4.2))
+        elif name == "crossref":
+            p = CrossRefProvider(getattr(s, "contact_email", None), min(s.provider_timeout, 4.8))
+        elif name == "archive_org":
+            p = ArchiveOrgProvider(min(s.provider_timeout, 4.8))
         elif name == "hackernews":
             p = HackerNewsProvider()
         elif name == "semantic_scholar":
@@ -190,26 +213,39 @@ class Registry:
         if wants_news and pq.category not in ("research paper", "documentation", "image"):
             wanted.add("google_news")
 
-        # 4. Intent-driven vertical expansion
+        # 4. Intent-driven vertical expansion (including deep vertical registries)
         verticals = set(pq.verticals or [])
-        if "academic" in verticals or pq.category == "research paper":
-            wanted.update({"arxiv", "semantic_scholar", "openalex"})
+        if "academic" in verticals or pq.category in ("research paper", "patent"):
+            wanted.update({"arxiv", "semantic_scholar", "openalex", "crossref"})
 
         if "code" in verticals or pq.category == "github":
             if pq.want_repos or pq.category == "github" or pq.intent == "code":
                 wanted.add("github")
             wanted.add("stackoverflow")
+            if re.search(r"(error|exception|bug|issue|fix|traceback|pep|rfc|报错|异常|踩坑|不兼容|失败)", q_full, re.I):
+                wanted.add("github_issues")
+            if pq.want_repos or re.search(r"\b(pip|pypi|npm|crate|crates|cargo|sdk|package|library|install)\b|安装|包|库", q_full, re.I):
+                wanted.add("packages")
             if _AI_ML_SIGNAL_RE.search(q_full):
                 wanted.add("huggingface")
-            if has_cjk and _ZH_DEBUG_TUTORIAL_RE.search(q_full) and pq.category != "github":
-                wanted.add("csdn")
+            if has_cjk and pq.category != "github":
+                wanted.add("juejin")
+                if _ZH_DEBUG_TUTORIAL_RE.search(q_full):
+                    wanted.add("csdn")
 
         if "docs" in verticals or pq.category == "documentation":
             wanted.add("stackoverflow")
+            if re.search(r"\b(pep|rfc|issue|bug|error)\b", q_full, re.I):
+                wanted.add("github_issues")
             if pq.want_repos or _AI_ML_SIGNAL_RE.search(q_full):
                 wanted.add("github")
-            if has_cjk and _ZH_DEBUG_TUTORIAL_RE.search(q_full):
-                wanted.add("csdn")
+            if has_cjk:
+                wanted.add("juejin")
+                if _ZH_DEBUG_TUTORIAL_RE.search(q_full):
+                    wanted.add("csdn")
+
+        if pq.category == "pdf" or re.search(r"(白皮书|历史档案|\b(?:whitepaper|archive\.org|wayback)\b)", q_full, re.I):
+            wanted.add("archive_org")
 
         if "social" in verticals or pq.category == "social":
             if not has_cjk or pq.intent not in ("people", "company", "jobs", "images", "legal", "government", "travel"):

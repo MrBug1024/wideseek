@@ -126,7 +126,11 @@ _RULES: list[tuple[str, str, re.Pattern]] = [
     (
         "documentation",
         "docs",
-        re.compile(r"文档|docs?|api reference|手册|manual|教程|tutorial|使用说明|how to use", re.I),
+        re.compile(
+            r"文档|docs?|api reference|手册|manual|教程|tutorial|使用说明|how to use|"
+            r"\b(?:PEP|RFC|EIP|BIP|JEP)[-\s]?\d{2,5}\b",
+            re.I,
+        ),
     ),
     (
         "dataset",
@@ -171,7 +175,7 @@ class QueryUnderstanding:
         if language:
             pq.lang = language
         want_llm = s.llm_query_understanding if use_llm is None else use_llm
-        if want_llm and s.llm_configured and self._worth_llm(pq):
+        if want_llm and s.llm_configured and self._worth_llm(pq, explicit=(use_llm is True)):
             await self._llm_enhance(pq)
         return pq
 
@@ -296,14 +300,15 @@ class QueryUnderstanding:
     @staticmethod
     def _extract_heuristic_entities(query: str) -> list[str]:
         """Fast deterministic extraction of distinctive entities (quoted phrases, Chinese corporate
-        brand trade names, model/product IDs, CamelCase / acronym identifiers) for fast-mode gating."""
-        from .quality import _GENERIC_LOW_IDF, extract_zh_company_info
+        brand trade names, compound short brands, person names, spaced specs like PEP 703, model IDs)."""
+        from .intent_guard import _COMPOUND_BRAND_SUFFIXES, _PLACE_TOKENS, _SPACED_TECH_ID_RE, _cut
+        from .quality import _GENERIC_LOW_IDF, _is_cjk_anchor_token, extract_zh_company_info
 
         entities: list[str] = []
         seen: set[str] = set()
 
         def _add(val: str) -> None:
-            v = val.strip(" '\"“”‘’《》「」")
+            v = re.sub(r"\s+", " ", val.strip(" '\"“”‘’《》「」")).strip()
             low = v.lower()
             if len(v) >= 2 and low not in _GENERIC_LOW_IDF and low not in seen:
                 seen.add(low)
@@ -314,39 +319,95 @@ class QueryUnderstanding:
             _add(m.group(1))
 
         # 2. Chinese corporate trade names (字号), e.g. 贵阳优创办公商业管理有限公司 -> 优创
-        for comp in extract_zh_company_info(query):
+        comps = extract_zh_company_info(query)
+        comp_fulls = [c["full"] for c in comps]
+        for comp in comps:
             _add(comp["brand"])
 
-        # 3. Standalone distinctive 2-4 char CJK tokens separated by whitespace (e.g. "白巧 贵阳优创")
-        from .quality import _is_cjk_anchor_token
+        # 2b. Compound short Chinese brand names (e.g. "人和数据" in "人和数据江南", "优创办公")
+        _brand_bad_chars = set("他她它我你这那哪谁什怎吗呢吧啊的了着过")
+        compound_brands: list[str] = []
+        for sfx in _COMPOUND_BRAND_SUFFIXES:
+            for m_cb in re.finditer(rf"([\u4e00-\u9fff]{{2}}){sfx}", query):
+                cb = m_cb.group(0)
+                stem = m_cb.group(1)
+                if any(cb in full for full in comp_fulls):
+                    continue
+                if any(ch in _brand_bad_chars for ch in stem) or stem in _PLACE_TOKENS:
+                    continue
+                if _is_cjk_anchor_token(stem):
+                    _add(cb)
+                    compound_brands.append(cb)
 
+        # 3. Standalone distinctive 2-4 char CJK tokens (both whitespace-separated & jieba-segmented, e.g. "江南" in "人和数据江南")
         for part in re.split(r"[\s,，。？！\"“”]+", query):
+            if any(part in full for full in comp_fulls):
+                continue
             if re.fullmatch(r"[\u4e00-\u9fff]{2,4}", part) and _is_cjk_anchor_token(part):
-                _add(part)
+                if not any(part in cb for cb in compound_brands):
+                    _add(part)
+            elif re.search(r"[\u4e00-\u9fff]{3,}", part):
+                work = part
+                for cb in compound_brands:
+                    work = work.replace(cb, " ")
+                for full in comp_fulls:
+                    work = work.replace(full, " ")
+                for tok in _cut(work):
+                    if re.fullmatch(r"[\u4e00-\u9fff]{2,4}", tok) and _is_cjk_anchor_token(tok):
+                        _add(tok)
 
-        # 4. Distinctive Latin/alphanumeric technical identifiers (e.g. vLLM, SGLang, SU7, PEP 703, DeepSeek-R1)
+        # 4. Spaced technical specs/versions (e.g. PEP 703, RFC 9110, Python 3.13, Llama 3.1)
+        spaced_spans: list[tuple[int, int]] = []
+        for m in _SPACED_TECH_ID_RE.finditer(query):
+            _add(m.group(0))
+            spaced_spans.append(m.span())
+        for m in re.finditer(r"\b([A-Za-z][A-Za-z0-9]{1,15}\s+\d+(?:\.\d+)+)\b", query):
+            _add(m.group(1))
+            spaced_spans.append(m.span())
+
+        # 5. Distinctive Latin/alphanumeric technical identifiers (e.g. vLLM, SGLang, SU7, DeepSeek-R1)
         _generic_en = {
             "how", "what", "why", "when", "where", "who", "which", "the", "and", "for", "with", "from",
             "best", "latest", "new", "news", "paper", "github", "docs", "api", "tutorial", "guide",
             "review", "photo", "image", "video", "install", "error", "fix", "python", "vs", "free",
         }
         for m in re.finditer(r"\b(?:[A-Z][A-Za-z0-9]*(?:[-_.][A-Za-z0-9]+)+|[a-z]*[A-Z][A-Za-z0-9]*|[A-Za-z]+\d+(?:\.\d+)*)\b", query):
+            if any(m.start() >= s0 and m.end() <= s1 for s0, s1 in spaced_spans):
+                continue
             tok = m.group(0)
             if len(tok) >= 2 and tok.lower() not in _generic_en:
                 _add(tok)
 
-        return entities[:4]
+        return entities[:5]
 
     @staticmethod
-    def _worth_llm(pq: ParsedQuery) -> bool:
+    def _worth_llm(pq: ParsedQuery, *, explicit: bool = False) -> bool:
         q = pq.search_query
-        if pq.is_site_query or len(q) < 12:
+        if pq.is_site_query:
             return False
+        if explicit:
+            return len(q) >= 6
+        if len(q) < 12:
+            return False
+        # Skip 2-4s LLM rewrite on already-crisp keyword queries without conversational clauses!
         cjk = len(re.findall(r"[\u4e00-\u9fff]", q))
-        if cjk >= 6 or (cjk >= 4 and re.search(r"[，,。？！]", q)):
-            return True
-        words = re.findall(r"[A-Za-z]+", q)
-        return len(words) >= 6 or bool(re.search(r"\b(how|why|what|which|explain|compare|difference|who)\b", q, re.I))
+        if cjk > 0:
+            has_clause_punct = bool(re.search(r"[，,。？！；：]", q))
+            has_conv_cue = bool(
+                re.search(r"(怎么|如何|为什么|为何|是什么|有哪些|哪些|请问|帮我|曾经|之前|后来|离职|意思)", q)
+            )
+            parts = [p for p in q.split() if p]
+            # Crisp keyword list or compact comparison ("对比 vLLM、SGLang 与 TensorRT-LLM 核心架构差异")
+            # where heuristic already extracted crisp entities needs zero LLM rewrite
+            if not has_clause_punct and not has_conv_cue and (
+                (len(parts) <= 5 and max((len(p) for p in parts), default=0) <= 18)
+                or (len(pq.core_entities) >= 2 and len(q) <= 44)
+            ):
+                return False
+            return cjk >= 10 or (cjk >= 6 and (has_clause_punct or has_conv_cue))
+        words = re.findall(r"[A-Za-z0-9_.\-]+", q)
+        has_nl_q = bool(re.search(r"\b(how|why|what|which|explain|compare|difference|who|can|should|where)\b", q, re.I))
+        return (len(words) >= 6 and has_nl_q) or len(words) >= 9
 
     async def _llm_enhance(self, pq: ParsedQuery) -> None:
         from ..llm.client import LLMClient
@@ -366,14 +427,16 @@ Important rules:
 6. "language": ISO code (zh/en/...).
 7. "start_date": YYYY-MM-DD or null, "end_date": YYYY-MM-DD or null (only if time range implied).
 8. "domains": list of domains explicitly requested (or [])."""
-        ck = "qu:v4:" + hashlib.md5(pq.original.encode("utf-8")).hexdigest()
+        ck = "qu:v5:" + hashlib.md5(pq.original.encode("utf-8")).hexdigest()
         try:
-            data = await LLMClient.get().chat_json(
+            client = LLMClient.get()
+            data = await client.chat_json(
                 [{"role": "system", "content": "You output strict JSON."}, {"role": "user", "content": prompt}],
                 cache_key=ck,
+                model=getattr(client, "fast_model", None),
                 temperature=0.0,
-                timeout=10.0,
-                max_tokens=340,
+                timeout=6.5,
+                max_tokens=300,
                 enable_thinking=False,
             )
         except Exception as e:  # noqa: BLE001
