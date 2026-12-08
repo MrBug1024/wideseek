@@ -81,9 +81,12 @@ class SearchRequest:
                 self.strict_filter,
                 self.language,
                 self.pageno,
+                self.use_llm,
+                self.skip_qu_llm,
+                self.livecrawl,
             )
         )
-        return "search:v6:" + hashlib.md5(raw.encode("utf-8")).hexdigest()
+        return "search:v7:" + hashlib.md5(raw.encode("utf-8")).hexdigest()
 
 
 @dataclass
@@ -101,6 +104,7 @@ class SearchResponse:
     filtered_noise_count: int = 0
     deep_trace: list[dict] = field(default_factory=list)
     cached: bool = False
+    cached_latency_ms: int | None = None  # original run latency, kept when this response is a cache hit
 
 
 class Orchestrator:
@@ -132,6 +136,11 @@ class Orchestrator:
         if cached and req.mode != "fast":
             resp = SearchResponse(**cached)
             resp.cached = True
+            # A cache hit takes milliseconds; reporting the first run's latency made clients think
+            # every cached call was slow. Keep the original timing separately.
+            resp.cached_latency_ms = resp.latency_ms
+            resp.latency_ms = int((time.time() - t0) * 1000)
+            resp.timings = {**(resp.timings or {}), "cache_hit": resp.latency_ms}
             return resp
         if req.mode == "deep":
             return await self._deep_search(req, key, t0)

@@ -146,6 +146,7 @@ class SearchResponseOut(BaseModel):
     filtered_noise_count: int = Field(0, alias="filteredNoiseCount")
     deep_trace: list[dict] = Field(default_factory=list, alias="deepTrace")
     cached: bool = False
+    cached_latency_ms: int | None = Field(None, alias="cachedLatencyMs")
 
 
 class VisualSearchRequestIn(BaseModel):
