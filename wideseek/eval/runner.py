@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import time
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 from ..config import get_settings
-from ..utils import normalize_url, url_domain
+from ..utils import url_domain
 
 
 def load_cases(path: Path | None = None) -> list[dict]:
@@ -26,13 +28,41 @@ def _match(url: str, relevant: list[str]) -> bool:
     return any(_match_one(url, r) for r in relevant)
 
 
+def _canonical(url: str) -> tuple[str, str]:
+    """Return ``(host, path)`` with scheme, fragment, ``www.``, duplicate slashes and trailing
+    slash removed so ``http`` vs ``https`` or ``www.`` variants compare equal."""
+    parts = urlsplit(url.strip())
+    host = (parts.hostname or "").lower().rstrip(".")
+    if host.startswith("www."):
+        host = host[4:]
+    path = re.sub(r"/+", "/", unquote(parts.path or "/")).rstrip("/") or "/"
+    return host, path
+
+
 def _match_one(url: str, ref: str) -> bool:
-    u = normalize_url(url)
-    ru = normalize_url(ref)
-    if u == ru:
+    """True when ``url`` is the reference page or a sub-page of it.
+
+    Scheme is ignored (many golden entries record ``http`` while providers return ``https``) and
+    the URL query/fragment never decides a match. Prefix matching is restricted to path-segment
+    boundaries, so ``/post`` matches ``/post/part-2`` but not ``/postmortem``.
+    """
+    uh, up = _canonical(url)
+    rh, rp = _canonical(ref)
+    if uh != rh:
+        return False
+    if up == rp:
         return True
-    # prefix match (trailing slashes / fragments / locale prefixes)
-    return len(ru) > 12 and bool(u.startswith(ru) or ru.startswith(u))
+    short, long_ = (up, rp) if len(up) <= len(rp) else (rp, up)
+    # Root references ("https://example.com") must not swallow every page of the site.
+    if short == "/":
+        return False
+    if long_.startswith(short + "/"):
+        return True
+    # Versioned identifiers: arXiv 2309.06180 and 2309.06180v1 are the same paper.
+    if not long_.startswith(short):
+        return False
+    rest = long_[len(short):]
+    return bool(re.match(r"v\d+(?:/|$)", rest))
 
 
 def evaluate_case(case: dict, results: list[dict], k: int) -> dict:
