@@ -11,12 +11,13 @@ requires-python = ">=3.10,<3.14"
 license = { text = "MIT" }
 authors = [{ name = "WideSeek contributors" }]
 dependencies = [
-  # API
+  # API & OIDC SSO Auth
   "fastapi>=0.115",
   "uvicorn>=0.30",
   "pydantic>=2.7",
   "pydantic-settings>=2.3",
   "orjson>=3.10",
+  "PyJWT[crypto]>=2.8",
   # HTTP / Remote AI
   "httpx[http2]>=0.27",
   "tenacity>=8.3",

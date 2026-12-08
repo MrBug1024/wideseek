@@ -32,6 +32,13 @@ def isolated_settings(tmp_path, monkeypatch):
         "WIDESEEK_AUTH_REQUIRED",
         "WIDESEEK_ADMIN_KEY",
         "WIDESEEK_CLIENT_API_KEYS",
+        "OIDC_ISSUER",
+        "OIDC_CLIENT_ID",
+        "OIDC_CLIENT_SECRET",
+        "OIDC_REDIRECT_URI",
+        "WIDESEEK_OIDC_ISSUER",
+        "WIDESEEK_OIDC_CLIENT_ID",
+        "WIDESEEK_OIDC_CLIENT_SECRET",
     ):
         monkeypatch.delenv(k, raising=False)
     reset_settings()

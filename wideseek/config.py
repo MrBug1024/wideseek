@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -44,6 +44,40 @@ class Settings(BaseSettings):
     auth_required: bool = False  # True = require valid wsk_... client API key on API/MCP calls
     client_api_keys: list[str] = Field(default_factory=list)  # static client keys (comma-separated env supported)
     admin_key: str | None = None  # optional admin token for /admin/keys management endpoints
+
+    # ------------------------------------------------------------------ OIDC SSO (https://sso.rhdata.cn/docs/)
+    oidc_issuer: str = Field(
+        default="https://sso.rhdata.cn/realms/main",
+        validation_alias=AliasChoices("WIDESEEK_OIDC_ISSUER", "OIDC_ISSUER", "oidc_issuer"),
+    )
+    oidc_client_id: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("WIDESEEK_OIDC_CLIENT_ID", "OIDC_CLIENT_ID", "oidc_client_id"),
+    )
+    oidc_client_secret: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("WIDESEEK_OIDC_CLIENT_SECRET", "OIDC_CLIENT_SECRET", "oidc_client_secret"),
+    )
+    oidc_redirect_uri: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("WIDESEEK_OIDC_REDIRECT_URI", "OIDC_REDIRECT_URI", "oidc_redirect_uri"),
+    )
+    oidc_post_logout_redirect_uri: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices(
+            "WIDESEEK_OIDC_POST_LOGOUT_REDIRECT_URI",
+            "OIDC_POST_LOGOUT_REDIRECT_URI",
+            "oidc_post_logout_redirect_uri",
+        ),
+    )
+    oidc_scopes: str = Field(
+        default="openid profile email",
+        validation_alias=AliasChoices("WIDESEEK_OIDC_SCOPES", "OIDC_SCOPES", "oidc_scopes"),
+    )
+    session_secret: str | None = None
+    session_cookie_name: str = "wideseek_session"
+    session_ttl_seconds: int = 3600 * 24 * 7
+    dev_login_enabled: bool = True
 
     # ------------------------------------------------------------------ metasearch (SearXNG)
     searxng_enabled: bool = True
@@ -236,6 +270,11 @@ class Settings(BaseSettings):
             "reranker_api_key",
             "qdrant_url",
             "qdrant_api_key",
+            "oidc_client_id",
+            "oidc_client_secret",
+            "oidc_redirect_uri",
+            "oidc_post_logout_redirect_uri",
+            "session_secret",
         ):
             val = getattr(self, attr)
             if isinstance(val, str):
@@ -271,7 +310,13 @@ class Settings(BaseSettings):
             self.reranker_base_url = eff_base
         if not self.reranker_api_key:
             self.reranker_api_key = eff_key
+        if self.oidc_issuer:
+            self.oidc_issuer = self.oidc_issuer.strip().rstrip("/")
         return self
+
+    @property
+    def sso_configured(self) -> bool:
+        return bool(self.oidc_issuer and self.oidc_client_id)
 
     @property
     def llm_configured(self) -> bool:
@@ -302,6 +347,8 @@ def reset_settings() -> None:
     global _settings
     _settings = None
     for mod_name, cls_name in (
+        ("wideseek.db", "ConsoleDB"),
+        ("wideseek.sso", "OIDCClient"),
         ("wideseek.auth", "ApiKeyManager"),
         ("wideseek.llm.client", "LLMClient"),
         ("wideseek.indexing.embedder", "RemoteEmbedder"),

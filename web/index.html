@@ -1,512 +1,1550 @@
 <!doctype html>
 <html lang="zh-CN" data-theme="light">
 <head>
-<meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>WideSeek · 面向 AI Agent 的精准全网搜索引擎</title>
-<link rel="icon" type="image/svg+xml" href="/favicon.ico" />
-<link rel="stylesheet" href="/ui/style.css?v=20261204b" />
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>WideSeek · Search & Data Infrastructure for AI Agents</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
+  <link rel="stylesheet" href="/ui/style.css?v=20261208b" />
+  <link rel="stylesheet" href="/ui/landing.css?v=20261208b" />
 </head>
-<body>
-<div class="app-root">
-  <!-- Unified Crisp Top Product Bar (Exa-grade minimal header) -->
-  <header class="app-header">
-    <div class="header-left">
-      <button id="toggleSbBtn" class="icon-btn" title="展开/收起对话历史" type="button" aria-label="切换侧边栏">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
-      </button>
-      <a class="brand" href="#agent" id="brandLink">
-        <span class="brand-logo" aria-hidden="true">
-          <svg viewBox="0 0 28 28" fill="none">
-            <rect width="28" height="28" rx="7" fill="currentColor"/>
-            <circle cx="14" cy="14" r="6" stroke="#fff" stroke-width="2"/>
-            <path d="M14 5.5v3M14 19.5v3M5.5 14h3M19.5 14h3" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/>
-            <circle cx="14" cy="14" r="2" fill="#fff"/>
-          </svg>
+<body class="mode-public">
+
+<!-- =========================================================================
+     SCREEN 1: OFFICIAL MARKETING HOMEPAGE (/) — Exa (exa.ai) Flagship Parity
+     ========================================================================= -->
+<div id="landingScreen" class="mk-screen">
+  <div class="mk-announce">
+    <span class="mk-announce-pill">NEW</span>
+    <span>WideSeek Enterprise 现已接入人和统一单点登录 (OIDC SSO) · 支持全链路 Request History 审计与实时 Usage 计量</span>
+    <a href="/login" data-spa-nav="/login">立即进入控制台 →</a>
+  </div>
+
+  <!-- Sticky Architectural Navigation -->
+  <header class="mk-nav">
+    <div class="mk-nav-inner">
+      <a class="mk-brand" href="/" data-spa-nav="/">
+        <span class="mk-brand-mark" aria-hidden="true">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linejoin="round"><path d="M12 4L20 19H4L12 4Z"/></svg>
         </span>
-        <span class="brand-name">WideSeek</span>
-        <span class="brand-badge">Agent Search</span>
+        <span>WideSeek</span>
       </a>
-    </div>
 
-    <!-- Center Product Mode Switcher -->
-    <nav class="mode-tabs" role="tablist" aria-label="核心工作区">
-      <button id="tabAgent" class="mode-tab active" data-view="agent" role="tab" aria-selected="true" type="button">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-        <span>Agent 研究</span>
-      </button>
-      <button id="tabSearch" class="mode-tab" data-view="search" role="tab" aria-selected="false" type="button">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
-        <span>Search 检索台</span>
-      </button>
-      <button id="tabVisual" class="mode-tab" data-view="visual" role="tab" aria-selected="false" type="button">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="m21 15-5-5L5 19"/></svg>
-        <span>以图深搜</span>
-      </button>
-    </nav>
+      <nav class="mk-nav-links" aria-label="Primary">
+        <a class="mk-nav-link" href="#sec-verticals">Products</a>
+        <a class="mk-nav-link" href="#sec-efficiency">Highlights &amp; Dedup</a>
+        <a class="mk-nav-link" href="#sec-benchmarks">Benchmarks</a>
+        <a class="mk-nav-link" href="#sec-security">Enterprise &amp; SSO</a>
+        <a class="mk-nav-link" href="/docs" target="_blank" rel="noopener">API Docs ↗</a>
+      </nav>
 
-    <!-- Right Controls -->
-    <div class="header-right">
-      <div id="enginePill" class="engine-pill" title="引擎与模型状态">
-        <span class="status-dot" id="statusDot"></span>
-        <span id="enginePillText">连接中…</span>
+      <div class="mk-nav-actions" id="mkNavAuthActions">
+        <a class="mk-btn-ghost" href="/login" data-spa-nav="/login">Sign in</a>
+        <a class="mk-btn-dark" href="/login" data-spa-nav="/home">API Dashboard →</a>
       </div>
-      <select id="agentModel" class="select-compact hidden" title="切换推理模型"></select>
-      <span id="keyIndicator" class="key-badge hidden">Key</span>
-      <button id="themeToggleBtn" class="icon-btn" title="切换浅色/深色外观" type="button" aria-label="切换主题">
-        <svg id="themeIcon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
-      </button>
-      <button id="openDevTopBtn" class="btn-secondary btn-sm" type="button">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
-        <span>API / MCP</span>
-      </button>
     </div>
   </header>
 
-  <!-- Main Workspace Area -->
-  <div class="app-body">
-    <!-- Collapsible History Rail (for Agent Conversations) -->
-    <aside id="sidebar" class="sidebar">
-      <div class="sb-header">
-        <button id="newChatBtn" class="btn-primary btn-full" type="button">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
-          <span>新建研究对话</span>
-        </button>
-      </div>
-      <div class="sb-label">对话记录</div>
-      <div id="sessionList" class="session-list"></div>
-      <div class="sb-footer">
-        <div class="sb-cap">
-          <div class="sb-cap-title">引擎核心能力</div>
-          <div class="sb-cap-row"><span>智能意图路由</span><span class="tag-ok">ON</span></div>
-          <div class="sb-cap-row"><span>同源权威去重</span><span class="tag-ok">ON</span></div>
-          <div class="sb-cap-row"><span>严格噪音过滤</span><span class="tag-ok">ON</span></div>
-        </div>
-        <div class="sb-links">
-          <a href="/docs" target="_blank" rel="noopener">OpenAPI</a>
-          <a href="/providers" target="_blank" rel="noopener">检索源</a>
-          <a href="/stats" target="_blank" rel="noopener">状态</a>
+  <!-- Deep Exa-Blue Perspective Wireframe Hero -->
+  <section class="mk-hero-wrap">
+    <div class="mk-hero-grid-bg"></div>
+    <div class="mk-hero-perspective"></div>
+    <div class="mk-hero-inner">
+      <div class="mk-hero-head">
+        <div class="mk-hero-eyebrow">[ ENTERPRISE SEARCH INFRASTRUCTURE FOR AI AGENTS ]</div>
+        <h1 class="mk-hero-title">The world’s authoritative data for AI agents.</h1>
+        <p class="mk-hero-sub">
+          专为 AI Agent 与企业级智能检索打造。多路意图并发路由、同源转载指纹去重、句级高亮压缩 94% Token 开销，原生兼容 OpenAI SDK 与 MCP 协议。
+        </p>
+        <div class="mk-hero-ctas">
+          <a class="mk-btn-white" href="/login" data-spa-nav="/home">Go to API Dashboard →</a>
+          <a class="mk-btn-outline-light" href="/docs" target="_blank" rel="noopener">Explore OpenAPI Reference ↗</a>
         </div>
       </div>
-    </aside>
 
-    <!-- ================================================================ VIEW 1: AGENT RESEARCH CHAT -->
-    <main id="agentView" class="workspace-pane is-empty">
-      <div id="chatScroll" class="chat-scroll">
-        <!-- Editorial Empty Hero -->
-        <section id="agentHero" class="hero-block">
-          <div class="hero-eyebrow">
-            <span class="eyebrow-pill">广 · 意图驱动多源</span>
-            <span class="eyebrow-pill">深 · 多跳与以图溯源</span>
-            <span class="eyebrow-pill">准 · 同源去重只留权威</span>
+      <!-- Interactive Live Search & Code Showcase Card -->
+      <div class="mk-demo-card">
+        <div class="mk-demo-topbar">
+          <div class="mk-demo-tabs" role="tablist">
+            <button type="button" class="mk-demo-tab active" data-tab="visual">Visual</button>
+            <button type="button" class="mk-demo-tab" data-tab="code">Code</button>
+            <button type="button" class="mk-demo-tab" data-tab="json">JSON</button>
           </div>
-          <h1 class="hero-heading">面向 AI Agent 的精准全网搜索引擎</h1>
-          <p class="hero-lead">
-            不是堆砌海量无关链接，而是按意图精准路由、自动剔除噪音与万次转载、深入原网页与照片线索，直出高信噪比权威依据。
-          </p>
-        </section>
-
-        <!-- Active Conversation Stream -->
-        <div id="chatStream" class="chat-stream"></div>
-      </div>
-
-      <!-- Floating Clean Composer (supports Drag-Drop / Paste / Upload Photos!) -->
-      <div class="composer-shell">
-        <form id="agentForm" class="composer-box">
-          <!-- Attached image preview chips -->
-          <div id="chatAttachPreview" class="attach-strip hidden"></div>
-
-          <textarea id="agentInput" rows="2" placeholder="输入研究问题、技术对比、贴入网址，或直接粘贴 / 拖拽一张照片进行全网深度溯源…"></textarea>
-
-          <div class="composer-bar">
-            <div class="composer-left">
-              <input type="file" id="chatImageInput" accept="image/*" multiple class="hidden" />
-              <button type="button" id="chatAttachBtn" class="tool-chip-btn" title="上传照片进行以图深搜（也支持 Ctrl+V 粘贴或拖拽）">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="m21 15-5-5L5 19"/></svg>
-                <span>添加图片</span>
-              </button>
-              <div class="seg-mini" role="group" aria-label="检索深度">
-                <button type="button" class="seg-mini-btn active" data-agent-mode="auto" title="精准路由 + 同源去重 + 快速响应">精准</button>
-                <button type="button" class="seg-mini-btn" data-agent-mode="deep" title="多跳检索 + 深挖原网页引用与隐藏实体">深度多跳</button>
-              </div>
-              <span class="composer-kbd">支持粘贴截图 · Enter 发送</span>
-            </div>
-
-            <div class="composer-right">
-              <button type="button" id="stopBtn" class="btn-danger-soft btn-sm hidden">
-                <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>
-                <span>停止</span>
-              </button>
-              <button type="submit" id="sendBtn" class="btn-send" title="发送 (Enter)">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
-              </button>
-            </div>
+          <div class="mk-demo-meta">
+            <span>Latency</span>
+            <span class="mk-latency-pill" id="mkDemoLatency">218 ms</span>
+            <a href="/playground/search" data-spa-nav="/playground/search" style="color:#1f40ed;font-weight:600">Open in API Playground →</a>
           </div>
+        </div>
+
+        <form id="mkDemoForm" class="mk-demo-searchbar">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#737373" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+          <input id="mkDemoInput" type="text" autocomplete="off" placeholder="输入任意技术、学术或行业查询，实时体验去重与权威排序…" />
+          <div class="mk-demo-mode-pills">
+            <button type="button" class="mk-mode-pill" data-mode="fast">Fast</button>
+            <button type="button" class="mk-mode-pill active" data-mode="auto">Auto</button>
+            <button type="button" class="mk-mode-pill" data-mode="deep">Deep</button>
+          </div>
+          <button type="submit" class="mk-demo-run-btn">Search</button>
         </form>
 
-        <!-- Clean Starter Prompts (empty state only) -->
-        <div id="starterGrid" class="starter-grid">
-          <button class="starter-card" type="button" data-q="对比开源大模型推理引擎 vLLM、SGLang 和 TensorRT-LLM 的核心架构差异与适用场景，引用官方文档与论文并给出对比表">
-            <div class="starter-top"><span class="starter-tag">技术深研</span></div>
-            <div class="starter-title">vLLM / SGLang / TensorRT-LLM 架构对比</div>
-            <div class="starter-desc">自动路由 GitHub、arXiv 与官方文档，过滤转载噪音</div>
-          </button>
-          <button class="starter-card" type="button" data-q="查阅 Python 3.13 正式版 Free-Threaded 无 GIL 模式（PEP 703）的官方文档细节、开启方式与性能注意事项">
-            <div class="starter-top"><span class="starter-tag">官方文档</span></div>
-            <div class="starter-title">精准核查 Python 3.13 无 GIL 官方规范</div>
-            <div class="starter-desc">直连 docs.python.org 与 PEP 原文提取准确参数</div>
-          </button>
-          <button class="starter-card" type="button" data-q="梳理近期 AI Agent 搜索与 MCP 协议生态最重要的工程进展与代表项目，去重后只保留原始权威出处">
-            <div class="starter-top"><span class="starter-tag">权威追踪</span></div>
-            <div class="starter-title">追踪 AI Agent 与 MCP 协议最新进展</div>
-            <div class="starter-desc">多源交叉核验，合并全网同源转载只留一手来源</div>
-          </button>
-          <button class="starter-card starter-card-visual" type="button" id="starterVisualBtn">
-            <div class="starter-top"><span class="starter-tag tag-accent">多模态深搜</span></div>
-            <div class="starter-title">上传一张照片，全网深挖全部相关信息</div>
-            <div class="starter-desc">自动提取 EXIF、文字水印、实体线索并多跳溯源原出处</div>
-          </button>
+        <div class="mk-demo-presets">
+          <span style="font-family:var(--mono);font-size:11px;color:#737373;margin-right:4px">[Examples]</span>
+          <button type="button" class="mk-preset-btn active" data-sc="0">推理引擎架构对比</button>
+          <button type="button" class="mk-preset-btn" data-sc="1">Python 3.13 无 GIL 规范</button>
+          <button type="button" class="mk-preset-btn" data-sc="2">MCP Streamable HTTP 协议</button>
+        </div>
+
+        <div id="mkDemoBody" class="mk-demo-body"></div>
+
+        <div class="mk-demo-foot">
+          <span id="mkDemoFootInfo" class="mono"></span>
+          <span>Canonical Deduplication · Authority Tiering</span>
         </div>
       </div>
-    </main>
+    </div>
+  </section>
 
-    <!-- ================================================================ VIEW 2: EXA-STYLE SEARCH PLAYGROUND -->
-    <main id="searchView" class="workspace-pane hidden">
-      <div class="playground-shell">
-        <!-- Left Exa-style Parameter Inspector -->
-        <aside class="pg-params">
-          <div class="pg-param-head">
-            <span class="pg-param-title">检索参数</span>
-            <button type="button" id="pgResetBtn" class="link-btn">重置</button>
+  <!-- Swiss Architectural Grid Body -->
+  <div class="mk-rail-wrap">
+    <!-- Ecosystem Proof Strip -->
+    <div class="mk-proof-strip mk-crosshair">
+      <span class="mk-proof-label">[ NATIVE INTEGRATION WITH MODERN AGENT STACKS ]</span>
+      <div class="mk-proof-logos">
+        <span>MCP JSON-RPC</span>
+        <span>OPENAI SDK</span>
+        <span>CLAUDE CODE</span>
+        <span>CURSOR</span>
+        <span>LANGGRAPH</span>
+        <span>DIFY</span>
+        <span>QDRANT HYBRID</span>
+        <span>RENHE SSO</span>
+      </div>
+    </div>
+
+    <!-- Section: 26 Structured Verticals -->
+    <section id="sec-verticals" class="mk-section mk-crosshair">
+      <div class="mk-sec-head">
+        <span class="mk-tag">[ 01 / ALL THE STRUCTURED DATA ]</span>
+        <h2 class="mk-sec-h2">26 domain verticals, routed by semantic intent.</h2>
+        <p class="mk-sec-p">
+          无论 Agent 需要检索最新 arXiv 预印本论文、上游 GitHub 仓库、官方技术规范、公司财报披露，还是从一张无署名照片中拆解 EXIF 与视觉线索，一个统一 API 即可直达一手源头。
+        </p>
+      </div>
+
+      <div class="mk-vert-pills">
+        <button type="button" class="mk-vert-pill active" data-vert="web">Full Web</button>
+        <button type="button" class="mk-vert-pill" data-vert="paper">Research Papers</button>
+        <button type="button" class="mk-vert-pill" data-vert="code">GitHub &amp; Docs</button>
+        <button type="button" class="mk-vert-pill" data-vert="finance">Finance &amp; Filings</button>
+        <button type="button" class="mk-vert-pill" data-vert="visual">Visual &amp; EXIF Forensics</button>
+      </div>
+
+      <div class="mk-vert-stage">
+        <div class="mk-vert-left">
+          <div>
+            <div class="mk-tag" style="color:#93c5fd">[ REQUEST PAYLOAD ]</div>
+            <pre id="mkVertCode"></pre>
           </div>
-
-          <div class="param-group">
-            <label class="param-label">检索模式 <code>type</code></label>
-            <div class="seg-control" id="pgModeGroup">
-              <button type="button" class="seg-btn active" data-val="auto" title="智能路由 + 去重 + 权威重排">Auto</button>
-              <button type="button" class="seg-btn" data-val="deep" title="多跳拆解 + 追踪引用链 + 深挖原页">Deep</button>
-              <button type="button" class="seg-btn" data-val="fast" title="极速路由 + 词法过滤 + 同源去重">Fast</button>
-              <button type="button" class="seg-btn" data-val="neural" title="仅检索本地向量/BM25索引">Neural</button>
-            </div>
-            <div class="param-hint" id="pgModeHint">智能路由相关源 + 同源去重 + LLM 分级重排</div>
+          <div>
+            <a class="mk-btn-white" href="/playground/search" data-spa-nav="/playground/search" style="width:100%">Try in Search Playground →</a>
           </div>
+        </div>
+        <div id="mkVertRight" class="mk-vert-right"></div>
+      </div>
+    </section>
 
-          <div class="param-group">
-            <div class="param-row-between">
-              <label class="param-label" for="pgNum">返回条数 <code>numResults</code></label>
-              <span class="mono-val" id="pgNumVal">8</span>
-            </div>
-            <input type="range" id="pgNum" min="3" max="20" value="8" class="range-input" />
+    <!-- Section: Developer Experience & Token Efficiency -->
+    <section id="sec-efficiency" class="mk-section mk-crosshair">
+      <div class="mk-sec-head">
+        <span class="mk-tag">[ 02 / ENGINEERED FOR AGENT CONTEXT WINDOWS ]</span>
+        <h2 class="mk-sec-h2">All-in-one retrieval engine built for accuracy and low token spend.</h2>
+        <p class="mk-sec-p">
+          传统搜索接口为人类点击设计，充斥 SEO 农场与同文洗稿转载。WideSeek 专为大模型上下文窗口重构，只保留高信息密度的一手事实片段。
+        </p>
+      </div>
+
+      <div class="mk-dx-grid">
+        <div class="mk-dx-tabs">
+          <button type="button" class="mk-dx-tab active" data-dx="0">
+            <div class="mk-dx-tab-num">[ 01 / TOKEN EFFICIENCY ]</div>
+            <div class="mk-dx-tab-title">查询聚焦高亮，节省 94% LLM Token</div>
+            <div class="mk-dx-tab-desc">自动剥离导航栏、广告与冗余段落，仅提取与查询语义高度对齐的核心证据句。</div>
+          </button>
+          <button type="button" class="mk-dx-tab" data-dx="1">
+            <div class="mk-dx-tab-num">[ 02 / CANONICAL DEDUPLICATION ]</div>
+            <div class="mk-dx-tab-title">同源指纹折叠，万次转载只留一手权威</div>
+            <div class="mk-dx-tab-desc">自动聚类全网搬运文章与镜像采集站，优先保留官方文档、论文原件与首发源。</div>
+          </button>
+          <button type="button" class="mk-dx-tab" data-dx="2">
+            <div class="mk-dx-tab-num">[ 03 / MULTI-HOP &amp; MULTIMODAL ]</div>
+            <div class="mk-dx-tab-title">Deep 多跳下钻与照片 EXIF/OCR 全网溯源</div>
+            <div class="mk-dx-tab-desc">自动追踪网页正文中的上游引用链，并支持多模态图片元数据与视觉实体交叉检索。</div>
+          </button>
+        </div>
+
+        <div id="mkDxPanel" class="mk-dx-panel"></div>
+      </div>
+    </section>
+
+    <!-- Section: Benchmarks -->
+    <section id="sec-benchmarks" class="mk-section mk-crosshair">
+      <div class="mk-bench-bar">
+        <div>
+          <span class="mk-tag">[ 03 / RETRIEVAL QUALITY &amp; LATENCY ]</span>
+          <h2 class="mk-sec-h2" style="margin-bottom:4px">Leading signal quality across every latency tier.</h2>
+        </div>
+        <div class="mk-bench-tabs">
+          <button type="button" class="mk-bench-tab active" data-bench="quality">Quality vs Latency</button>
+          <button type="button" class="mk-bench-tab" data-bench="dedup">Canonical Signal Ratio</button>
+          <button type="button" class="mk-bench-tab" data-bench="tokens">Context Token Cost</button>
+        </div>
+      </div>
+      <div id="mkBenchBody" class="mk-bench-card"></div>
+    </section>
+
+    <!-- Section: Enterprise Governance & Renhe SSO -->
+    <section id="sec-security" class="mk-section">
+      <div class="mk-sec-head">
+        <span class="mk-tag">[ 04 / ENTERPRISE GOVERNANCE &amp; SECURITY ]</span>
+        <h2 class="mk-sec-h2">Enterprise-grade SSO, audit trails, and rate controls.</h2>
+        <p class="mk-sec-p">
+          全面接入公司内部人和统一身份认证 (Keycloak 26 OIDC)，提供细粒度 API Key 权限隔离、滑动窗口 QPS 保护与全量请求载荷审计。
+        </p>
+      </div>
+
+      <div class="mk-sec-grid">
+        <div class="mk-sec-cell">
+          <div class="mk-sec-ico">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
           </div>
-
-          <div class="param-group">
-            <label class="param-label">质量引擎（核心区别）</label>
-            <label class="switch-row">
-              <span>同源去重（只留权威/原发）</span>
-              <input type="checkbox" id="pgDedup" checked />
-            </label>
-            <label class="switch-row">
-              <span>严格相关性过滤（拒收噪音）</span>
-              <input type="checkbox" id="pgStrict" checked />
-            </label>
+          <h3>人和 OIDC SSO 单点登录</h3>
+          <p>标准 Authorization Code + PKCE S256 与 JWKS 非对称签名校验，以唯一 <code>sub</code> 锚定企业身份。</p>
+        </div>
+        <div class="mk-sec-cell">
+          <div class="mk-sec-ico">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m21 2-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0 3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
           </div>
-
-          <div class="param-group">
-            <label class="param-label" for="pgCategory">垂类意图 <code>category</code></label>
-            <select id="pgCategory" class="field-input">
-              <option value="">自动智能路由 (推荐)</option>
-              <option value="research paper">学术论文 (research paper)</option>
-              <option value="github">开源代码 (github)</option>
-              <option value="documentation">技术文档 (documentation)</option>
-              <option value="news">新闻资讯 (news)</option>
-              <option value="people">人物 / 领英 (people)</option>
-              <option value="company">公司 / 机构 (company)</option>
-              <option value="finance">金融 / 财报 (finance)</option>
-              <option value="medical">医学文献 (medical)</option>
-              <option value="dataset">数据集 (dataset)</option>
-              <option value="social">社区讨论 (social)</option>
-              <option value="image">图片 (image)</option>
-              <option value="encyclopedia">百科 (encyclopedia)</option>
-            </select>
+          <h3>API Keys &amp; QPS 限流</h3>
+          <p>自助签发、加密查看、无感轮换 (Rotate) 与吊销密钥，支持按 Key 配置 QPS 速率与 Scope 权限边界。</p>
+        </div>
+        <div class="mk-sec-cell">
+          <div class="mk-sec-ico">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 3v18h18"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/></svg>
           </div>
-
-          <div class="param-group">
-            <label class="param-label">发布时间 <code>startPublishedDate</code></label>
-            <div class="pill-select" id="pgTimeGroup">
-              <button type="button" class="pill-opt active" data-days="">不限</button>
-              <button type="button" class="pill-opt" data-days="1">24h</button>
-              <button type="button" class="pill-opt" data-days="7">7天</button>
-              <button type="button" class="pill-opt" data-days="31">30天</button>
-              <button type="button" class="pill-opt" data-days="365">1年</button>
-            </div>
+          <h3>实时 Usage &amp; Spend 观测</h3>
+          <p>按 Endpoint、API Key 与团队成员多维聚合请求量、QPS 峰值占比环与异常状态码分布，支持一键导出 CSV。</p>
+        </div>
+        <div class="mk-sec-cell">
+          <div class="mk-sec-ico">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
           </div>
+          <h3>Request History 全链路回放</h3>
+          <p>完整记录每次 API、Playground 与 MCP 工具调用的耗时、状态码、请求参数与响应 JSON，支持抽屉式逐帧排障。</p>
+        </div>
+      </div>
+    </section>
+  </div>
 
-          <div class="param-group">
-            <label class="param-label" for="pgIncludeDomains">限定域名 <code>includeDomains</code></label>
-            <input id="pgIncludeDomains" class="field-input" placeholder="如 arxiv.org, github.com" />
+  <!-- Deep Exa-Blue Footer -->
+  <footer class="mk-footer">
+    <div class="mk-hero-grid-bg"></div>
+    <div class="mk-footer-inner">
+      <div class="mk-footer-cta">
+        <div>
+          <div class="mk-tag" style="color:rgba(255,255,255,0.78)">[ READY TO BUILD ]</div>
+          <h2 class="mk-footer-h2">Give your agents authoritative search.</h2>
+          <div style="color:rgba(255,255,255,0.82);font-size:14.5px">使用人和 SSO 账号一键登录，即刻获取 API Key 并在线调试全部检索与多跳 Agent 能力。</div>
+        </div>
+        <div style="display:flex;gap:10px;flex-wrap:wrap">
+          <a class="mk-btn-white" href="/login" data-spa-nav="/home">Sign in with Renhe SSO →</a>
+          <a class="mk-btn-outline-light" href="/docs" target="_blank" rel="noopener">OpenAPI Docs ↗</a>
+        </div>
+      </div>
+
+      <div class="mk-footer-cols">
+        <div class="mk-fcol">
+          <div style="display:flex;align-items:center;gap:8px;font-weight:700;font-size:16px;margin-bottom:10px">
+            <span style="width:20px;height:20px;background:#fff;color:#1f40ed;border-radius:3px;display:inline-flex;align-items:center;justify-content:center;font-size:11px">▲</span>
+            <span>WideSeek</span>
           </div>
-
-          <div class="param-group">
-            <label class="param-label" for="pgExcludeDomains">排除域名 <code>excludeDomains</code></label>
-            <input id="pgExcludeDomains" class="field-input" placeholder="如 csdn.net, baijiahao.baidu.com" />
+          <div style="font-size:12.8px;color:rgba(255,255,255,0.78);line-height:1.6;max-width:280px">
+            Enterprise Search, Webpage Extraction &amp; Autonomous Multi-Hop Research Platform for AI Agents.
           </div>
+        </div>
+        <div class="mk-fcol">
+          <div class="mk-fcol-head">[Products]</div>
+          <a href="/playground/search" data-spa-nav="/playground/search">Search API</a>
+          <a href="/playground/agent" data-spa-nav="/playground/agent">Agent API</a>
+          <a href="/playground/contents" data-spa-nav="/playground/contents">Contents &amp; Drilldown</a>
+          <a href="/playground/answer" data-spa-nav="/playground/answer">Answer &amp; OpenAI /v1</a>
+          <a href="/playground/visual" data-spa-nav="/playground/visual">Visual Deep Search</a>
+        </div>
+        <div class="mk-fcol">
+          <div class="mk-fcol-head">[Console]</div>
+          <a href="/home" data-spa-nav="/home">Dashboard Home</a>
+          <a href="/usage" data-spa-nav="/usage">Usage &amp; Rate Limits</a>
+          <a href="/request-history" data-spa-nav="/request-history">Request History</a>
+          <a href="/api-keys" data-spa-nav="/api-keys">API Keys</a>
+        </div>
+        <div class="mk-fcol">
+          <div class="mk-fcol-head">[Enterprise SSO]</div>
+          <a href="https://sso.rhdata.cn/docs/" target="_blank" rel="noopener">人和 SSO 接入规范 ↗</a>
+          <a href="https://sso.rhdata.cn/portal/" target="_blank" rel="noopener">SSO 客户端自助门户 ↗</a>
+          <a href="/docs" target="_blank" rel="noopener">OpenAPI / Swagger ↗</a>
+          <a href="/health" target="_blank" rel="noopener">System Health ↗</a>
+        </div>
+      </div>
 
-          <div class="param-group">
-            <label class="param-label">内容提取 <code>contents</code></label>
-            <label class="switch-row">
-              <span>查询聚焦高亮 <code>highlights</code></span>
-              <input type="checkbox" id="pgHighlights" checked />
-            </label>
-            <label class="switch-row">
-              <span>提取完整正文 <code>text</code></span>
-              <input type="checkbox" id="pgFulltext" />
-            </label>
-            <label class="switch-row">
-              <span>提取媒体与引用 <code>media/links</code></span>
-              <input type="checkbox" id="pgMedia" checked />
-            </label>
-            <div class="param-row-between" style="margin-top:8px">
-              <label class="param-sub" for="pgSubpages">站内子页下钻 <code>subpages</code></label>
-              <select id="pgSubpages" class="select-mini">
-                <option value="0">0</option>
-                <option value="2">2</option>
-                <option value="4">4</option>
-              </select>
-            </div>
+      <div class="mk-footer-bottom">
+        <span>© 2026 WideSeek Platform · Powered by Renhe Data Infrastructure</span>
+        <span>[ OIDC REALM: sso.rhdata.cn/realms/main ]</span>
+      </div>
+    </div>
+  </footer>
+</div>
+
+<!-- =========================================================================
+     SCREEN 2: RENHE OIDC SSO LOGIN (/login)
+     ========================================================================= -->
+<div id="loginScreen" class="login-screen hidden">
+  <header class="login-topbar">
+    <a class="mk-brand" href="/" data-spa-nav="/">
+      <span class="mk-brand-mark" aria-hidden="true">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linejoin="round"><path d="M12 4L20 19H4L12 4Z"/></svg>
+      </span>
+      <span>WideSeek</span>
+    </a>
+    <a class="mk-btn-ghost" href="/" data-spa-nav="/">← 返回官网首页</a>
+  </header>
+
+  <main class="login-stage">
+    <div class="login-card">
+      <div class="mk-tag">[ RENHE UNIFIED IDENTITY · OIDC ]</div>
+      <h1 class="login-title">Sign in to WideSeek</h1>
+      <p class="login-sub">
+        使用公司内部人和统一认证账号 (<code>sso.rhdata.cn</code>) 登录控制台，管理您的 API Keys、实时用量与请求审计日志。
+      </p>
+
+      <div id="loginAlertBox" class="login-alert hidden"></div>
+
+      <a id="btnRenheSso" class="btn-sso-primary" href="/auth/login">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+        <span>使用人和 SSO 单点登录</span>
+      </a>
+
+      <!-- Loopback Local Dev Preview Option (shown only on 127.0.0.1 / localhost) -->
+      <div id="devLoginWrap" class="hidden">
+        <div class="login-divider">Localhost Dev</div>
+        <button id="btnDevPreviewLogin" type="button" class="btn-secondary btn-full" style="padding:9px 14px">
+          <span>本地开发免密预览控制台 (127.0.0.1)</span>
+        </button>
+      </div>
+
+      <!-- Self-service OIDC Client ID Quick Setup (auto-shown if OIDC_CLIENT_ID is empty) -->
+      <div id="ssoSetupWrap" class="sso-setup-box hidden">
+        <h4>配置人和 SSO Client ID</h4>
+        <div class="dim" style="font-size:11.8px;line-height:1.5">
+          1. 打开 <a href="https://sso.rhdata.cn/portal/" target="_blank" rel="noopener">sso.rhdata.cn/portal ↗</a> 创建客户端（支持服务端 Web 应用或纯前端 PKCE），将下方回调地址填入 <b>Redirect URI</b>：
+        </div>
+        <div class="sso-cb-copy" style="margin-top:7px">
+          <span id="ssoCallbackUrlText">http://127.0.0.1:8000/auth/callback</span>
+          <button type="button" id="copyCbUrlBtn" class="btn-secondary btn-xs">复制</button>
+        </div>
+        <form id="ssoSetupForm">
+          <div class="sso-field">
+            <label for="setupClientId">OIDC Client ID (必填)</label>
+            <input id="setupClientId" placeholder="例如 wideseek-web" required />
           </div>
-        </aside>
+          <div class="sso-field">
+            <label for="setupClientSecret">OIDC Client Secret (公开 PKCE 客户端可留空)</label>
+            <input id="setupClientSecret" type="password" placeholder="服务端保密客户端密钥（可选）" />
+          </div>
+          <button id="saveSsoCfgBtn" type="submit" class="btn-primary btn-full" style="margin-top:12px">
+            保存至 .env 并启用 SSO
+          </button>
+        </form>
+      </div>
 
-        <!-- Right Playground Output Stage -->
-        <section class="pg-main">
-          <div class="pg-search-header">
-            <form id="pgForm" class="pg-search-form">
-              <div class="pg-input-wrap">
-                <svg class="pg-search-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
-                <input id="pgQuery" placeholder="输入给 Agent 的搜索查询，体验智能路由、同源权威去重与精准高亮…" autocomplete="off" />
-                <button type="submit" id="pgGoBtn" class="btn-primary">执行检索</button>
+      <div class="login-meta-links">
+        <a href="https://sso.rhdata.cn/realms/main/account" target="_blank" rel="noopener">注册 / 管理人和账号 ↗</a>
+        <a href="#" id="toggleSsoSetupLink">SSO 客户端配置</a>
+        <a href="https://sso.rhdata.cn/docs/" target="_blank" rel="noopener">接入文档 ↗</a>
+      </div>
+    </div>
+  </main>
+</div>
+
+<!-- =========================================================================
+     SCREEN 3: AUTHENTICATED EXA CONSOLE (dashboard.exa.ai Parity)
+     ========================================================================= -->
+<div id="consoleScreen" class="console-shell hidden">
+  <!-- Fixed 240px Left Sidebar -->
+  <nav id="exaSidebar" class="exa-sidebar" aria-label="Main">
+    <div class="sb-top">
+      <div class="sb-brand-row">
+        <a class="sb-logo-link" href="/home" data-spa-nav="/home">
+          <span class="sb-logo-mark" aria-hidden="true">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round"><path d="M12 4L20 19H4L12 4Z"/></svg>
+          </span>
+          <span>WideSeek</span>
+        </a>
+        <button id="collapseSbBtn" class="icon-btn" type="button" title="Collapse sidebar">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
+        </button>
+      </div>
+
+      <button id="sbTeamBtn" class="sb-team-btn" type="button" title="Workspace &amp; Team Settings">
+        <span class="sb-team-left">
+          <span id="sbTeamAvatar" class="sb-team-avatar">W</span>
+          <span id="sbTeamName" class="sb-team-name">Personal Workspace</span>
+        </span>
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/></svg>
+      </button>
+    </div>
+
+    <div class="sb-nav-scroll">
+      <!-- Primary -->
+      <div class="sb-group">
+        <button type="button" class="sb-item active" data-route="/home">
+          <span class="sb-item-left">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
+            <span>Home</span>
+          </span>
+        </button>
+      </div>
+
+      <!-- API Playground -->
+      <div class="sb-group">
+        <div class="sb-group-label">API Playground</div>
+        <button type="button" class="sb-item" data-route="/playground/search">
+          <span class="sb-item-left">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+            <span>Search</span>
+          </span>
+        </button>
+        <button type="button" class="sb-item" data-route="/playground/agent">
+          <span class="sb-item-left">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 2a4 4 0 0 1 4 4v2h2a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2V6a4 4 0 0 1 4-4z"/><circle cx="9" cy="14" r="1"/><circle cx="15" cy="14" r="1"/></svg>
+            <span>Agent</span>
+          </span>
+        </button>
+        <button type="button" class="sb-item" data-route="/playground/contents">
+          <span class="sb-item-left">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8"/><path d="M8 17h5"/></svg>
+            <span>Contents</span>
+          </span>
+        </button>
+        <button type="button" class="sb-item" data-route="/playground/answer">
+          <span class="sb-item-left">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+            <span>Answer</span>
+          </span>
+        </button>
+        <button type="button" class="sb-item" data-route="/playground/visual">
+          <span class="sb-item-left">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="m21 15-5-5L5 19"/></svg>
+            <span>Visual Search</span>
+          </span>
+        </button>
+      </div>
+
+      <!-- Management -->
+      <div class="sb-group">
+        <div class="sb-group-label">Management</div>
+        <button type="button" class="sb-item" data-route="/usage">
+          <span class="sb-item-left">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 3v18h18"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/></svg>
+            <span>Usage</span>
+          </span>
+        </button>
+        <button type="button" class="sb-item" data-route="/request-history">
+          <span class="sb-item-left">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg>
+            <span>Requests</span>
+          </span>
+        </button>
+        <button type="button" class="sb-item" data-route="/api-keys">
+          <span class="sb-item-left">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m21 2-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0 3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+            <span>API Keys</span>
+          </span>
+        </button>
+        <button type="button" class="sb-item" data-route="/billing">
+          <span class="sb-item-left">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>
+            <span>Billing</span>
+          </span>
+        </button>
+        <button type="button" class="sb-item" data-route="/team-settings">
+          <span class="sb-item-left">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+            <span>Team Settings</span>
+          </span>
+        </button>
+      </div>
+
+      <!-- Learn -->
+      <div class="sb-group">
+        <div class="sb-group-label">Learn</div>
+        <a class="sb-item" href="/docs" target="_blank" rel="noopener">
+          <span class="sb-item-left">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+            <span>Docs</span>
+          </span>
+          <span class="sb-ext-arr">↗</span>
+        </a>
+        <button type="button" class="sb-item" id="sbOpenMcpBtn">
+          <span class="sb-item-left">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+            <span>WideSeek MCP</span>
+          </span>
+        </button>
+        <button type="button" class="sb-item" data-route="/templates">
+          <span class="sb-item-left">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+            <span>Templates</span>
+          </span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Bottom Find & User Account Menu -->
+    <div class="sb-bottom">
+      <button type="button" class="sb-item" id="sbFindBtn">
+        <span class="sb-item-left">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+          <span>Find</span>
+        </span>
+        <span class="sb-kbd">Ctrl K</span>
+      </button>
+
+      <button type="button" class="sb-user-btn" id="sbUserBtn">
+        <span id="sbUserAvatar" class="sb-user-avatar">U</span>
+        <span class="sb-user-info">
+          <div id="sbUserName" class="sb-user-name">User</div>
+          <div id="sbUserEmail" class="sb-user-email">sso@rhdata.cn</div>
+        </span>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="1"/><circle cx="12" cy="5" r="1"/><circle cx="12" cy="19" r="1"/></svg>
+      </button>
+
+      <!-- Account Popup Menu -->
+      <div id="sbUserMenu" class="sb-user-menu hidden">
+        <div class="sb-menu-meta">
+          <div id="sbMenuProvider" style="font-weight:600;color:var(--text)">Renhe OIDC SSO</div>
+          <div id="sbMenuSub" class="mono" style="font-size:10.5px;overflow:hidden;text-overflow:ellipsis">sub: —</div>
+        </div>
+        <button type="button" class="sb-menu-item" id="menuToggleThemeBtn">
+          <span>Theme</span>
+          <span id="menuThemeLabel" class="mono muted">Light</span>
+        </button>
+        <button type="button" class="sb-menu-item" id="menuGoWebsiteBtn">
+          <span>Official Website</span>
+          <span class="muted">↗</span>
+        </button>
+        <button type="button" class="sb-menu-item" id="menuTeamSettingsBtn">
+          <span>Team &amp; SSO Settings</span>
+        </button>
+        <button type="button" class="sb-menu-item danger" id="menuLogoutBtn">
+          <span>Log out</span>
+        </button>
+      </div>
+    </div>
+  </nav>
+
+  <!-- Main Content Pane -->
+  <div class="console-main">
+    <!-- Top Subpage Bar -->
+    <header class="console-topbar">
+      <div class="topbar-left">
+        <button id="expandSbBtn" class="icon-btn hidden" type="button" title="Expand sidebar">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
+        </button>
+        <button id="homeChatHistBtn" class="btn-secondary btn-sm hidden" type="button">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg>
+          <span>Chat history</span>
+        </button>
+        <h1 id="topbarTitle" class="topbar-title">Home</h1>
+        <span id="topbarSep" class="topbar-sep">|</span>
+        <span id="topbarSub" class="topbar-sub">Overview &amp; Quickstart</span>
+      </div>
+
+      <div class="topbar-right">
+        <span id="engineStatusBadge" class="badge-neutral" title="Active AI Model &amp; Search Providers">Ready</span>
+        <select id="globalModelSelect" class="select-filter hidden" style="max-width:165px;padding:4px 8px;font-size:11.8px" title="Active LLM Model"></select>
+        <button id="copyForAiBtn" class="btn-secondary btn-sm hidden" type="button" title="复制可供 Cursor / Claude 直接调用的 API 提示词">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+          <span>Copy for AI</span>
+        </button>
+        <a class="btn-secondary btn-sm" href="/docs" target="_blank" rel="noopener">Docs</a>
+        <button id="topbarAiChatBtn" class="btn-secondary btn-sm" type="button">AI Chat</button>
+        <a id="topbarBalancePill" class="balance-pill" href="/billing" data-spa-nav="/billing">$10.00</a>
+      </div>
+    </header>
+
+    <!-- Scrollable / Split Route Panes -->
+    <div id="consoleScroll" class="console-scroll">
+
+      <!-- ==================== 1. HOME (/home) ==================== -->
+      <section id="view-home" class="console-view">
+        <div class="home-wrap">
+          <div class="home-hero">
+            <h2 class="home-serif-h1">What are you building with WideSeek?</h2>
+            <form id="homeAskForm" class="home-ask-box">
+              <textarea id="homeAskInput" class="home-ask-input" rows="2" placeholder="Ask WideSeek — 输入技术调研课题、架构对比，或直接交由多跳 Agent 检索权威出处…"></textarea>
+              <div class="home-ask-bar">
+                <div style="display:flex;align-items:center;gap:8px">
+                  <button type="button" id="homePhotoJumpBtn" class="btn-secondary btn-xs">
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="m21 15-5-5L5 19"/></svg>
+                    <span>Attach photo</span>
+                  </button>
+                  <span class="muted">Enter 立即启动多跳 Agent 深度研究</span>
+                </div>
+                <button type="submit" class="btn-primary btn-sm">Run →</button>
               </div>
             </form>
-            <div class="pg-presets">
-              <span class="dim">快速体验：</span>
-              <button type="button" class="preset-chip" data-q="Attention Is All You Need paper" data-mode="auto">学术论文去重</button>
-              <button type="button" class="preset-chip" data-q="vLLM PagedAttention architecture github" data-mode="auto">开源框架精准定位</button>
-              <button type="button" class="preset-chip" data-q="Python 3.13 free-threaded GIL PEP 703" data-mode="deep">Deep 多跳深挖</button>
-              <button type="button" class="preset-chip" data-q="DeepSeek R1 推理模型 技术报告" data-mode="auto">中文一手原发优先</button>
-              <button type="button" class="preset-chip" data-q="小米 SU7 Ultra 实测评测" data-mode="auto">新闻转载聚合</button>
+
+            <div class="home-chips">
+              <button type="button" class="home-chip" data-home-q="对比 vLLM、SGLang 与 TensorRT-LLM 的核心架构差异与吞吐性能，仅引用官方文档与论文">对比大模型推理引擎架构</button>
+              <button type="button" class="home-chip" data-home-q="查阅 Python 3.13 Free-Threaded 无 GIL 模式 (PEP 703) 的官方开启参数与兼容性说明">核查 Python 3.13 无 GIL 规范</button>
+              <button type="button" class="home-chip" data-home-q="梳理近期 AI Agent 搜索与 MCP 协议生态最重要的工程进展与代表项目">追踪 AI Agent 与 MCP 最新进展</button>
+              <button type="button" class="home-chip" data-home-nav="/playground/visual">上传照片全网溯源一手出处</button>
             </div>
           </div>
 
-          <!-- Output Toolbar (Metrics + Visual / JSON / Code Switcher) -->
-          <div class="pg-toolbar">
-            <div id="pgMetrics" class="pg-metrics">
-              <span class="dim">POST <code>/v1/search</code> · 输入查询后实时查看结果、去重统计与可复制代码</span>
+          <!-- Two-Column Exa Quickstart Cards -->
+          <div class="home-two-col">
+            <div class="exa-card">
+              <div class="exa-card-head">
+                <h3 class="exa-card-title">Get your API key</h3>
+                <a href="/api-keys" data-spa-nav="/api-keys" style="font-size:12px;font-weight:500">View all →</a>
+              </div>
+              <p class="dim" style="margin:0 0 12px">使用您的专属密钥接入 Search、Contents、Answer、OpenAI SDK 及 MCP Server。</p>
+              <div class="secret-key-pill full">
+                <span id="homeKeyDisplay" class="secret-key-val">wsk_••••••••••••••••••••</span>
+                <span class="secret-key-actions">
+                  <button type="button" id="homeRevealKeyBtn" class="icon-btn" title="Show / Hide API key">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+                  </button>
+                  <button type="button" id="homeCopyKeyBtn" class="btn-secondary btn-xs">Copy</button>
+                </span>
+              </div>
+              <div id="homeUsageMini" class="muted" style="margin-top:12px">近 30 天累计调用 0 次 · 默认限流 10 QPS</div>
             </div>
-            <div class="pg-view-switch" role="tablist">
-              <button type="button" class="vsw-btn active" data-out="visual">Visual</button>
-              <button type="button" class="vsw-btn" data-out="json">JSON</button>
-              <button type="button" class="vsw-btn" data-out="code">Code</button>
+
+            <div class="exa-card">
+              <div class="exa-card-head" style="margin-bottom:6px">
+                <h3 class="exa-card-title">Build with the WideSeek API</h3>
+                <button type="button" id="homeCopyBuildBtn" class="btn-secondary btn-xs">Copy</button>
+              </div>
+              <div class="underline-tabs" id="homeBuildTabs" style="margin-bottom:10px">
+                <button type="button" class="u-tab active" data-hb="mcp">MCP Config</button>
+                <button type="button" class="u-tab" data-hb="python">Python</button>
+                <button type="button" class="u-tab" data-hb="prompt">Agent Skill Prompt</button>
+              </div>
+              <pre class="code-pre" style="padding:10px 12px;border:1px solid var(--border);border-radius:6px;max-height:130px"><code id="homeBuildCode"></code></pre>
             </div>
           </div>
 
-          <!-- Stage Body -->
-          <div class="pg-stage">
-            <!-- Visual Results -->
-            <div id="pgOutVisual" class="pg-out-pane">
-              <div class="empty-stage">
-                <div class="empty-ico">
-                  <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+          <!-- Three-Column Quick-Link Row -->
+          <div class="home-quick-grid">
+            <button type="button" class="home-quick-card" data-spa-nav="/playground/search">
+              <h4><span>Search</span><span class="muted">→</span></h4>
+              <p>Real-time, deduplicated web results with query-focused highlights</p>
+            </button>
+            <button type="button" class="home-quick-card" data-spa-nav="/playground/agent">
+              <h4><span>Agent</span><span class="muted">→</span></h4>
+              <p>Multi-hop research, citation verification &amp; visual forensics</p>
+            </button>
+            <button type="button" class="home-quick-card" data-spa-nav="/playground/contents">
+              <h4><span>Contents</span><span class="muted">→</span></h4>
+              <p>Clean full-page markdown, outlines &amp; subpage drilldown for AI</p>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 2. SEARCH PLAYGROUND (/playground/search) ==================== -->
+      <section id="view-pg-search" class="console-view hidden">
+        <div class="pg-split">
+          <aside class="pg-left">
+            <form id="pgSearchForm" class="pg-query-box">
+              <input id="pgQuery" class="field-input" placeholder="输入检索查询 (例如: vLLM PagedAttention paper)…" autocomplete="off" />
+              <button type="submit" id="pgGoBtn" class="btn-primary">Search</button>
+            </form>
+
+            <div style="display:flex;gap:5px;flex-wrap:wrap">
+              <button type="button" class="btn-secondary btn-xs pg-preset" data-q="Attention Is All You Need paper" data-mode="auto">学术论文去重</button>
+              <button type="button" class="btn-secondary btn-xs pg-preset" data-q="vLLM PagedAttention architecture github" data-mode="auto">开源仓库定位</button>
+              <button type="button" class="btn-secondary btn-xs pg-preset" data-q="Python 3.13 free-threaded GIL PEP 703" data-mode="deep">Deep 多跳深挖</button>
+            </div>
+
+            <div>
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+                <span style="font-size:12px;font-weight:600">Search Type</span>
+                <button type="button" id="pgResetBtn" class="link-btn">Reset</button>
+              </div>
+              <div class="stype-grid" id="pgModeGroup">
+                <button type="button" class="stype-card" data-val="fast">
+                  <div class="stype-name"><span>Fast</span><span class="stype-lat">~200ms</span></div>
+                  <div class="muted" style="font-size:11px;margin-top:2px">极速词法过滤 + 去重</div>
+                </button>
+                <button type="button" class="stype-card active" data-val="auto">
+                  <div class="stype-name"><span>Auto</span><span class="stype-lat">~1s ★</span></div>
+                  <div class="muted" style="font-size:11px;margin-top:2px">智能路由 + 权威重排</div>
+                </button>
+                <button type="button" class="stype-card" data-val="deep">
+                  <div class="stype-name"><span>Deep</span><span class="stype-lat">4–15s</span></div>
+                  <div class="muted" style="font-size:11px;margin-top:2px">多跳拆解 + 引用链下钻</div>
+                </button>
+                <button type="button" class="stype-card" data-val="neural">
+                  <div class="stype-name"><span>Neural</span><span class="stype-lat">Index</span></div>
+                  <div class="muted" style="font-size:11px;margin-top:2px">本地向量与 BM25 库</div>
+                </button>
+              </div>
+            </div>
+
+            <!-- Accordion 1: Outputs -->
+            <details class="pg-acc" open>
+              <summary><span>Outputs</span><span class="muted">▾</span></summary>
+              <div class="pg-acc-body">
+                <div class="switch-row">
+                  <span>Number of results</span>
+                  <div class="stepper-box">
+                    <button type="button" id="pgNumDec">−</button>
+                    <span id="pgNumVal">10</span>
+                    <button type="button" id="pgNumInc">+</button>
+                  </div>
                 </div>
-                <h3>面向 AI Agent 的精准检索调试台</h3>
-                <p class="dim">实时验证智能多源路由、同源文章权威去重、严格噪音过滤与查询聚焦高亮，并一键生成 Python / cURL / MCP 调用代码。</p>
-              </div>
-            </div>
-
-            <!-- Raw JSON View -->
-            <div id="pgOutJson" class="pg-out-pane hidden">
-              <div class="code-panel">
-                <div class="code-panel-bar">
-                  <span class="mono-label">Response JSON</span>
-                  <button type="button" id="pgCopyJsonBtn" class="btn-secondary btn-xs">复制 JSON</button>
+                <label class="switch-row"><span>Highlights <code>highlights</code></span><input type="checkbox" id="pgHighlights" checked /></label>
+                <label class="switch-row"><span>Full webpage text <code>text</code></span><input type="checkbox" id="pgFulltext" /></label>
+                <label class="switch-row"><span>Page links &amp; multimedia</span><input type="checkbox" id="pgMedia" checked /></label>
+                <label class="switch-row"><span>Canonical deduplication</span><input type="checkbox" id="pgDedup" checked /></label>
+                <label class="switch-row"><span>Strict noise filter</span><input type="checkbox" id="pgStrict" checked /></label>
+                <div class="switch-row">
+                  <span>Subpages <code>subpages</code></span>
+                  <select id="pgSubpages" class="select-filter" style="padding:3px 8px">
+                    <option value="0">0</option>
+                    <option value="2">2</option>
+                    <option value="4">4</option>
+                  </select>
                 </div>
-                <pre class="json-pre"><code id="pgJsonCode">// 执行一次检索后，这里将展示完整的 Agent API JSON 响应</code></pre>
               </div>
-            </div>
+            </details>
 
-            <!-- Live Synced Code Generator -->
-            <div id="pgOutCode" class="pg-out-pane hidden">
-              <div class="code-lang-tabs" id="pgCodeLangTabs">
-                <button type="button" class="clang-btn active" data-lang="python">Python</button>
-                <button type="button" class="clang-btn" data-lang="curl">cURL</button>
-                <button type="button" class="clang-btn" data-lang="mcp">MCP Tool</button>
-              </div>
-              <div class="code-panel">
-                <div class="code-panel-bar">
-                  <span class="mono-label" id="pgCodeLangLabel">Python · httpx</span>
-                  <button type="button" id="pgCopyCodeBtn" class="btn-secondary btn-xs">复制代码</button>
+            <!-- Accordion 2: Content freshness -->
+            <details class="pg-acc">
+              <summary><span>Content freshness</span><span class="muted">▾</span></summary>
+              <div class="pg-acc-body">
+                <div class="switch-row">
+                  <span>Livecrawl</span>
+                  <select id="pgLivecrawl" class="select-filter" style="padding:4px 8px">
+                    <option value="fallback">Default (fallback)</option>
+                    <option value="preferred">Always livecrawl</option>
+                    <option value="never">Cached index only</option>
+                  </select>
                 </div>
-                <pre class="json-pre"><code id="pgLiveCode"></code></pre>
+              </div>
+            </details>
+
+            <!-- Accordion 3: Advanced search filters -->
+            <details class="pg-acc" open>
+              <summary><span>Advanced search filters</span><span class="muted">▾</span></summary>
+              <div class="pg-acc-body">
+                <div>
+                  <label class="muted" style="display:block;margin-bottom:4px">Result category</label>
+                  <select id="pgCategory" class="field-input btn-full">
+                    <option value="">Auto (All 26 categories)</option>
+                    <option value="research paper">Research paper</option>
+                    <option value="github">GitHub / Code</option>
+                    <option value="documentation">Official documentation</option>
+                    <option value="news">News</option>
+                    <option value="company">Company</option>
+                    <option value="people">People / Profile</option>
+                    <option value="finance">Financial report</option>
+                    <option value="medical">Medical / Clinical</option>
+                    <option value="legal">Legal &amp; Regulatory</option>
+                    <option value="dataset">Dataset / Model</option>
+                    <option value="social">Community / Forum</option>
+                    <option value="encyclopedia">Encyclopedia</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="muted" style="display:block;margin-bottom:4px">Include domains</label>
+                  <input id="pgIncludeDomains" class="field-input btn-full" placeholder="arxiv.org, github.com" />
+                </div>
+                <div>
+                  <label class="muted" style="display:block;margin-bottom:4px">Exclude domains</label>
+                  <input id="pgExcludeDomains" class="field-input btn-full" placeholder="csdn.net, baijiahao.baidu.com" />
+                </div>
+                <div>
+                  <label class="muted" style="display:block;margin-bottom:4px">Published date range</label>
+                  <div class="seg-bar" id="pgTimeGroup">
+                    <button type="button" class="seg-pill active" data-days="">Any</button>
+                    <button type="button" class="seg-pill" data-days="1">24h</button>
+                    <button type="button" class="seg-pill" data-days="7">7d</button>
+                    <button type="button" class="seg-pill" data-days="31">30d</button>
+                    <button type="button" class="seg-pill" data-days="365">1y</button>
+                  </div>
+                </div>
+              </div>
+            </details>
+          </aside>
+
+          <div class="pg-right">
+            <div class="pg-right-head">
+              <div class="underline-tabs" style="border-bottom:none">
+                <button type="button" class="u-tab active pg-main-tab" data-pgtab="output">Output</button>
+                <button type="button" class="u-tab pg-main-tab" data-pgtab="code">Code</button>
+              </div>
+              <div style="display:flex;align-items:center;gap:10px">
+                <div id="pgMetrics" class="dim"></div>
+                <div id="pgOutSubTabs" class="seg-bar">
+                  <button type="button" class="seg-pill active" data-out="visual">Visual</button>
+                  <button type="button" class="seg-pill" data-out="json">JSON</button>
+                </div>
+                <div id="pgCodeSubTabs" class="seg-bar hidden">
+                  <button type="button" class="seg-pill active" data-lang="python">Python</button>
+                  <button type="button" class="seg-pill" data-lang="ts">TypeScript</button>
+                  <button type="button" class="seg-pill" data-lang="curl">cURL</button>
+                  <button type="button" class="seg-pill" data-lang="mcp">MCP</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="pg-right-body">
+              <div id="pgOutVisual">
+                <div class="empty-stage">
+                  <h3>Search API Playground</h3>
+                  <p>在左侧输入查询并配置输出字段，实时验证同源权威去重、相关性过滤与查询聚焦高亮。</p>
+                </div>
+              </div>
+
+              <div id="pgOutJson" class="hidden">
+                <div class="code-card">
+                  <div class="code-card-bar">
+                    <span class="mono muted">Response JSON</span>
+                    <button type="button" id="pgCopyJsonBtn" class="btn-secondary btn-xs">Copy JSON</button>
+                  </div>
+                  <pre class="code-pre"><code id="pgJsonCode">// Run a search to inspect full JSON response</code></pre>
+                </div>
+              </div>
+
+              <div id="pgOutCode" class="hidden">
+                <div class="code-card" style="margin-bottom:10px">
+                  <div class="code-card-bar">
+                    <span class="mono muted" id="pgInstallHint">pip install httpx</span>
+                    <button type="button" id="pgCopyCodeBtn" class="btn-secondary btn-xs">Copy code</button>
+                  </div>
+                  <pre class="code-pre"><code id="pgLiveCode"></code></pre>
+                </div>
               </div>
             </div>
           </div>
-        </section>
-      </div>
-    </main>
+        </div>
+      </section>
 
-    <!-- ================================================================ VIEW 3: VISUAL / PHOTO DEEP SEARCH -->
-    <main id="visualView" class="workspace-pane hidden">
-      <div class="visual-shell">
-        <!-- Left Photo Input Studio -->
-        <aside class="vis-left">
-          <div class="vis-head">
-            <h2>以图深搜 · 视觉情报溯源</h2>
-            <p class="dim">上传、拖拽或粘贴任意照片，自动解析 EXIF/GPS/XMP 元数据、OCR 文字水印与视觉实体，并发起全网多角度深度检索与权威去重。</p>
-          </div>
+      <!-- ==================== 3. AGENT PLAYGROUND (/playground/agent) ==================== -->
+      <section id="view-pg-agent" class="console-view hidden">
+        <div class="agent-shell">
+          <aside id="agentHistoryRail" class="agent-history-rail">
+            <button id="newChatBtn" class="btn-primary btn-full btn-sm" type="button">+ New Agent Run</button>
+            <div class="muted" style="margin-top:12px;font-weight:600">Past runs</div>
+            <div id="sessionList" class="session-list"></div>
+          </aside>
 
-          <input type="file" id="visFileInput" accept="image/*" class="hidden" />
-          <div id="visDropzone" class="dropzone" tabindex="0" role="button" aria-label="上传或拖入照片">
-            <div id="visDropPlaceholder" class="drop-placeholder">
-              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-              <div class="drop-title">点击选择或拖拽照片到此处</div>
-              <div class="dim">支持 PNG / JPG / WebP，也支持直接 <code>Ctrl+V</code> 粘贴截图</div>
-            </div>
-            <div id="visPreviewWrap" class="vis-preview-wrap hidden">
-              <img id="visPreviewImg" src="" alt="待检索照片预览" />
-              <button type="button" id="visClearBtn" class="vis-clear-btn" title="移除图片">✕</button>
-              <div id="visFileMeta" class="vis-file-meta"></div>
-            </div>
-          </div>
-
-          <div class="param-group">
-            <label class="param-label" for="visImageUrl">或输入公开图片 URL</label>
-            <input id="visImageUrl" class="field-input" placeholder="https://example.com/photo.jpg" />
-          </div>
-
-          <div class="param-group">
-            <label class="param-label" for="visQuery">补充关注点（可选）</label>
-            <textarea id="visQuery" rows="2" class="field-input" placeholder="例如：查清图中的人物/产品型号、原出处报道或拍摄地点…（留空则全面深挖所有相关信息）"></textarea>
-          </div>
-
-          <div class="param-group">
-            <label class="switch-row">
-              <span>深度多角度溯源 <code>deep</code></span>
-              <input type="checkbox" id="visDeep" checked />
-            </label>
-            <label class="switch-row">
-              <span>提取匹配网页正文 <code>includeText</code></span>
-              <input type="checkbox" id="visFulltext" />
-            </label>
-          </div>
-
-          <button type="button" id="visGoBtn" class="btn-primary btn-full btn-lg">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
-            <span>开始以图深搜</span>
-          </button>
-        </aside>
-
-        <!-- Right Visual Intelligence Output -->
-        <section class="vis-right">
-          <div class="pg-toolbar">
-            <div id="visMetrics" class="pg-metrics">
-              <span class="dim">POST <code>/v1/search/image</code> · EXIF/OCR/视觉实体 + 全网权威溯源</span>
-            </div>
-            <div class="pg-view-switch" id="visViewSwitch">
-              <button type="button" class="vsw-btn active" data-vis-out="visual">Visual</button>
-              <button type="button" class="vsw-btn" data-vis-out="json">JSON</button>
-            </div>
-          </div>
-          <div id="visOutVisual" class="vis-stage">
-            <div class="empty-stage">
-              <div class="empty-ico">
-                <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="m21 15-5-5L5 19"/></svg>
+          <div class="agent-stage">
+            <div id="chatScroll" class="chat-scroll">
+              <div id="agentEmptyHero" class="empty-stage" style="max-width:640px;margin:28px auto 0">
+                <h3 style="font-family:var(--serif);font-size:28px;font-weight:400">Multi-Hop Research Agent</h3>
+                <p>自动拆解复杂问题、并发执行多步搜索与原网页阅读、支持粘贴照片做视觉溯源，生成带句级角标 <code>[1]</code> 的可核验报告。</p>
               </div>
-              <h3>通过一张照片，挖出全网关联信息</h3>
-              <p class="dim">无论是人物、地标、硬件产品、截图界面、文档海报还是带水印照片，WideSeek 会提取全部视觉与元数据线索，并精准聚合一手权威来源。</p>
+              <div id="chatStream" class="chat-stream"></div>
+            </div>
+
+            <div class="composer-shell">
+              <form id="agentForm" class="composer-box">
+                <div id="chatAttachPreview" class="attach-strip hidden"></div>
+                <textarea id="agentInput" rows="2" placeholder="输入深度调研课题、贴入 URL，或直接 Ctrl+V 粘贴 / 拖拽照片进行全网多跳溯源…"></textarea>
+                <div class="composer-bar">
+                  <div class="composer-left">
+                    <input type="file" id="chatImageInput" accept="image/*" multiple class="hidden" />
+                    <button type="button" id="chatAttachBtn" class="btn-secondary btn-xs">+ Photo</button>
+                    <div class="seg-bar" id="agentEffortBar">
+                      <button type="button" class="seg-pill active" data-agent-mode="auto">Auto</button>
+                      <button type="button" class="seg-pill" data-agent-mode="deep">Deep Multi-Hop</button>
+                    </div>
+                    <button type="button" id="toggleAgentHistBtn" class="btn-secondary btn-xs">History</button>
+                  </div>
+                  <div class="composer-right">
+                    <button type="button" id="stopBtn" class="btn-danger-soft btn-xs hidden">Stop</button>
+                    <button type="submit" id="sendBtn" class="btn-primary btn-sm">Run</button>
+                  </div>
+                </div>
+              </form>
             </div>
           </div>
-          <div id="visOutJson" class="vis-stage hidden">
-            <div class="code-panel">
-              <div class="code-panel-bar">
-                <span class="mono-label">Visual Search Response JSON</span>
-                <button type="button" id="visCopyJsonBtn" class="btn-secondary btn-xs">复制 JSON</button>
+        </div>
+      </section>
+
+      <!-- ==================== 4. CONTENTS PLAYGROUND (/playground/contents) ==================== -->
+      <section id="view-pg-contents" class="console-view hidden">
+        <div class="pg-split">
+          <aside class="pg-left">
+            <div>
+              <label style="font-size:12px;font-weight:600;display:block;margin-bottom:6px">Target URLs (one per line, max 100)</label>
+              <textarea id="ctUrlsInput" class="field-input btn-full mono" rows="4" placeholder="https://docs.python.org/3/whatsnew/3.13.html"></textarea>
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px">
+                <button type="button" id="ctSampleBtn" class="link-btn">Fill sample URL</button>
+                <button type="button" id="ctRunBtn" class="btn-primary btn-sm">Get Contents</button>
               </div>
-              <pre class="json-pre"><code id="visJsonCode">// 上传照片并执行以图深搜后，这里将展示完整 JSON 响应</code></pre>
+            </div>
+
+            <details class="pg-acc" open>
+              <summary><span>Outputs</span><span class="muted">▾</span></summary>
+              <div class="pg-acc-body">
+                <label class="switch-row"><span>Full webpage text <code>text</code></span><input type="checkbox" id="ctFulltext" checked /></label>
+                <label class="switch-row"><span>Highlights <code>highlights</code></span><input type="checkbox" id="ctHighlights" checked /></label>
+                <label class="switch-row"><span>AI page summary (Drilldown)</span><input type="checkbox" id="ctSummary" /></label>
+                <label class="switch-row"><span>Page links &amp; multimedia</span><input type="checkbox" id="ctMedia" checked /></label>
+                <div class="switch-row">
+                  <span>Crawl subpages</span>
+                  <select id="ctSubpages" class="select-filter" style="padding:3px 8px">
+                    <option value="0">0</option>
+                    <option value="2">2</option>
+                    <option value="4">4</option>
+                  </select>
+                </div>
+              </div>
+            </details>
+
+            <details class="pg-acc" open>
+              <summary><span>Content freshness</span><span class="muted">▾</span></summary>
+              <div class="pg-acc-body">
+                <div class="switch-row">
+                  <span>Livecrawl</span>
+                  <select id="ctLivecrawl" class="select-filter" style="padding:4px 8px">
+                    <option value="preferred">Preferred (live fetch)</option>
+                    <option value="fallback">Fallback</option>
+                  </select>
+                </div>
+              </div>
+            </details>
+          </aside>
+
+          <div class="pg-right">
+            <div class="pg-right-head">
+              <div id="ctMetrics" class="dim">POST <code>/v1/contents</code> · 批量提取干净正文、大纲、图片附件与子页面</div>
+              <div class="seg-bar" id="ctTabBar">
+                <button type="button" class="seg-pill active" data-ctout="visual">Visual</button>
+                <button type="button" class="seg-pill" data-ctout="json">JSON</button>
+                <button type="button" class="seg-pill" data-ctout="code">Code</button>
+              </div>
+            </div>
+            <div class="pg-right-body">
+              <div id="ctOutVisual">
+                <div class="empty-stage">
+                  <h3>Contents &amp; Webpage Extraction</h3>
+                  <p>输入一个或多个 URL，一键提取去噪后的结构化正文、标题大纲、引用外链与多媒体资源。</p>
+                </div>
+              </div>
+              <div id="ctOutJson" class="hidden">
+                <div class="code-card">
+                  <div class="code-card-bar"><span class="mono muted">Response JSON</span><button type="button" id="ctCopyJsonBtn" class="btn-secondary btn-xs">Copy</button></div>
+                  <pre class="code-pre"><code id="ctJsonCode"></code></pre>
+                </div>
+              </div>
+              <div id="ctOutCode" class="hidden">
+                <div class="code-card">
+                  <div class="code-card-bar"><span class="mono muted">Python · /v1/contents</span><button type="button" id="ctCopyCodeBtn" class="btn-secondary btn-xs">Copy</button></div>
+                  <pre class="code-pre"><code id="ctLiveCode"></code></pre>
+                </div>
+              </div>
             </div>
           </div>
-        </section>
-      </div>
-    </main>
+        </div>
+      </section>
+
+      <!-- ==================== 5. ANSWER PLAYGROUND (/playground/answer) ==================== -->
+      <section id="view-pg-answer" class="console-view hidden">
+        <div class="pg-split">
+          <aside class="pg-left">
+            <div>
+              <label style="font-size:12px;font-weight:600;display:block;margin-bottom:6px">Question / Prompt</label>
+              <textarea id="ansQueryInput" class="field-input btn-full" rows="4" placeholder="例如：What are the key architectural improvements in FlashAttention-3?"></textarea>
+              <button type="button" id="ansRunBtn" class="btn-primary btn-full" style="margin-top:8px">Run Answer</button>
+            </div>
+
+            <details class="pg-acc" open>
+              <summary><span>Endpoint &amp; Parameters</span><span class="muted">▾</span></summary>
+              <div class="pg-acc-body">
+                <label class="switch-row"><span>OpenAI <code>/v1/chat/completions</code></span><input type="checkbox" id="ansOpenAiCompat" /></label>
+                <label class="switch-row"><span>Stream response (SSE)</span><input type="checkbox" id="ansStream" checked /></label>
+                <div>
+                  <label class="muted" style="display:block;margin-bottom:4px">Category filter</label>
+                  <select id="ansCategory" class="field-input btn-full">
+                    <option value="">Auto</option>
+                    <option value="research paper">Research paper</option>
+                    <option value="github">GitHub</option>
+                    <option value="documentation">Documentation</option>
+                    <option value="news">News</option>
+                    <option value="finance">Finance</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="muted" style="display:block;margin-bottom:4px">Include domains</label>
+                  <input id="ansDomains" class="field-input btn-full" placeholder="arxiv.org, docs.python.org" />
+                </div>
+              </div>
+            </details>
+          </aside>
+
+          <div class="pg-right">
+            <div class="pg-right-head">
+              <div id="ansMetrics" class="dim">POST <code>/v1/answer</code> · Grounded RAG answer with inline citations</div>
+              <div class="seg-bar" id="ansTabBar">
+                <button type="button" class="seg-pill active" data-ansout="visual">Visual</button>
+                <button type="button" class="seg-pill" data-ansout="json">JSON</button>
+                <button type="button" class="seg-pill" data-ansout="code">Code</button>
+              </div>
+            </div>
+            <div class="pg-right-body">
+              <div id="ansOutVisual">
+                <div class="empty-stage">
+                  <h3>Grounded Answer API</h3>
+                  <p>单次调用完成实时全网检索与带角标引用的事实综述，同时支持 OpenAI SDK 无缝替换。</p>
+                </div>
+              </div>
+              <div id="ansOutJson" class="hidden">
+                <div class="code-card">
+                  <div class="code-card-bar"><span class="mono muted">Response JSON</span><button type="button" id="ansCopyJsonBtn" class="btn-secondary btn-xs">Copy</button></div>
+                  <pre class="code-pre"><code id="ansJsonCode"></code></pre>
+                </div>
+              </div>
+              <div id="ansOutCode" class="hidden">
+                <div class="code-card">
+                  <div class="code-card-bar"><span class="mono muted">SDK Integration</span><button type="button" id="ansCopyCodeBtn" class="btn-secondary btn-xs">Copy</button></div>
+                  <pre class="code-pre"><code id="ansLiveCode"></code></pre>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 6. VISUAL SEARCH PLAYGROUND (/playground/visual) ==================== -->
+      <section id="view-pg-visual" class="console-view hidden">
+        <div class="pg-split">
+          <aside class="pg-left">
+            <input type="file" id="visFileInput" accept="image/*" class="hidden" />
+            <div id="visDropzone" class="dropzone" tabindex="0" role="button">
+              <div id="visDropPlaceholder">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" style="margin-bottom:6px"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                <div style="font-weight:600;font-size:13px">Click, drag photo, or <code>Ctrl+V</code> paste</div>
+                <div class="muted" style="margin-top:3px">Preserves raw EXIF / GPS / XMP metadata</div>
+              </div>
+              <div id="visPreviewWrap" class="vis-preview-wrap hidden">
+                <img id="visPreviewImg" src="" alt="Preview" />
+                <button type="button" id="visClearBtn" class="vis-clear-btn">✕</button>
+                <div id="visFileMeta" class="muted" style="margin-top:4px"></div>
+              </div>
+            </div>
+
+            <div>
+              <label class="muted" style="display:block;margin-bottom:4px">Or public image URL</label>
+              <input id="visImageUrl" class="field-input btn-full" placeholder="https://example.com/photo.jpg" />
+            </div>
+
+            <div>
+              <label class="muted" style="display:block;margin-bottom:4px">Focus prompt (optional)</label>
+              <textarea id="visQuery" rows="2" class="field-input btn-full" placeholder="例如：识别图中硬件型号、拍摄地标或首发报道出处…"></textarea>
+            </div>
+
+            <label class="switch-row"><span>Deep multi-angle search</span><input type="checkbox" id="visDeep" checked /></label>
+            <label class="switch-row"><span>Include full webpage text</span><input type="checkbox" id="visFulltext" /></label>
+
+            <button type="button" id="visGoBtn" class="btn-primary btn-full">Run Visual Search</button>
+          </aside>
+
+          <div class="pg-right">
+            <div class="pg-right-head">
+              <div id="visMetrics" class="dim">POST <code>/v1/search/image</code> · EXIF/OCR/Vision Entities + Web Provenance</div>
+              <div class="seg-bar" id="visViewSwitch">
+                <button type="button" class="seg-pill active" data-vis-out="visual">Visual</button>
+                <button type="button" class="seg-pill" data-vis-out="json">JSON</button>
+              </div>
+            </div>
+            <div class="pg-right-body">
+              <div id="visOutVisual">
+                <div class="empty-stage">
+                  <h3>Visual &amp; Photo Forensics</h3>
+                  <p>上传任意照片或界面截图，自动拆解底层 EXIF、OCR 文字水印与视觉实体并多路溯源一手网页。</p>
+                </div>
+              </div>
+              <div id="visOutJson" class="hidden">
+                <div class="code-card">
+                  <div class="code-card-bar"><span class="mono muted">Response JSON</span><button type="button" id="visCopyJsonBtn" class="btn-secondary btn-xs">Copy</button></div>
+                  <pre class="code-pre"><code id="visJsonCode"></code></pre>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 7. USAGE (/usage) — Exact Exa Screenshot Parity ==================== -->
+      <section id="view-usage" class="console-view hidden">
+        <div class="page-wrap">
+          <!-- Volume / Spend Switcher -->
+          <div class="usage-mode-toggle" id="usageModeBar">
+            <button type="button" class="um-btn active" data-umode="volume">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 20V10"/><path d="M12 20V4"/><path d="M6 20v-6"/></svg>
+              <span>Volume</span>
+            </button>
+            <button type="button" class="um-btn" data-umode="spend">
+              <span class="mono" style="font-weight:700">$</span>
+              <span>Spend</span>
+            </button>
+          </div>
+
+          <!-- Filter Dropdowns & Date Range -->
+          <div class="usage-filters-row">
+            <div class="usage-filters-left">
+              <select id="usgFilterEndpoint" class="select-filter">
+                <option value="all">All endpoints</option>
+                <option value="search">Search</option>
+                <option value="contents">Contents</option>
+                <option value="agent">Agent</option>
+                <option value="answer">Answer</option>
+                <option value="visual">Visual Search</option>
+                <option value="mcp">MCP</option>
+              </select>
+              <select id="usgFilterKey" class="select-filter">
+                <option value="all">All API keys</option>
+              </select>
+              <select id="usgFilterMember" class="select-filter">
+                <option value="all">All members</option>
+              </select>
+            </div>
+
+            <div class="date-range-box">
+              <input type="date" id="usgStartDate" />
+              <span class="muted">-</span>
+              <input type="date" id="usgEndDate" />
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" class="muted"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+            </div>
+          </div>
+
+          <div class="usage-tz-note">
+            Times are shown in local time. All API, Playground, and MCP usage shows up here in real time.
+          </div>
+
+          <!-- Top 2-Column Row: Main Stacked Bar Chart + Breakdown Tabs -->
+          <div class="usage-top-grid">
+            <div class="exa-card">
+              <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:14px">
+                <div>
+                  <span id="usgTotalBig" class="usage-big-num">0</span>
+                  <span id="usgTotalUnit" class="usage-big-unit">API requests</span>
+                </div>
+                <button type="button" class="icon-btn usg-csv-btn" data-csv="volume" title="Download as CSV">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                </button>
+              </div>
+              <div id="usgMainChart"></div>
+            </div>
+
+            <div class="exa-card">
+              <div class="underline-tabs" id="usgBreakTabs">
+                <button type="button" class="u-tab active" data-bktab="by_endpoint">Endpoint</button>
+                <button type="button" class="u-tab" data-bktab="by_api_key">API key</button>
+                <button type="button" class="u-tab" data-bktab="by_member">Member</button>
+              </div>
+              <table class="breakdown-table">
+                <thead>
+                  <tr>
+                    <th id="usgBreakCol1">Endpoint</th>
+                    <th id="usgBreakCol2">Volume</th>
+                  </tr>
+                </thead>
+                <tbody id="usgBreakBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Middle Card: Rate limits -->
+          <div class="exa-card" style="margin-bottom:18px">
+            <div class="exa-card-head">
+              <h3 class="exa-card-title">Rate limits</h3>
+              <div style="display:flex;gap:4px">
+                <button type="button" class="icon-btn usg-csv-btn" data-csv="rate_limits" title="Download rate limits CSV">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                </button>
+              </div>
+            </div>
+
+            <table class="exa-table clickable" style="border:none">
+              <thead>
+                <tr>
+                  <th style="background:transparent">Endpoint</th>
+                  <th style="background:transparent">Limit</th>
+                  <th style="background:transparent">Peak</th>
+                  <th style="background:transparent">Peak vs limit</th>
+                  <th style="background:transparent">Trend</th>
+                </tr>
+              </thead>
+              <tbody id="usgRateLimitsBody"></tbody>
+            </table>
+            <div class="muted" style="margin-top:12px">
+              Peaks count every request, including rejected ones. Click a row for detail.
+            </div>
+          </div>
+
+          <!-- Bottom Card: Success & errors -->
+          <div class="exa-card">
+            <div class="exa-card-head">
+              <h3 class="exa-card-title">Success &amp; errors</h3>
+              <button type="button" class="icon-btn usg-csv-btn" data-csv="errors" title="Download errors CSV">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              </button>
+            </div>
+
+            <div class="usage-kpi-row">
+              <div>
+                <div class="usage-kpi-lbl">Success rate</div>
+                <div id="usgSuccessRate" class="usage-kpi-val">100.0%</div>
+              </div>
+              <div>
+                <div class="usage-kpi-lbl">429 Rate limited</div>
+                <div id="usgErr429" class="usage-kpi-val">0</div>
+              </div>
+              <div>
+                <div class="usage-kpi-lbl">Other errors</div>
+                <div id="usgErrOther" class="usage-kpi-val">0</div>
+              </div>
+            </div>
+
+            <div id="usgErrorsChart"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 8. REQUEST HISTORY (/request-history) ==================== -->
+      <section id="view-requests" class="console-view hidden">
+        <div class="page-wrap">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:14px">
+            <div class="seg-bar" id="reqWindowBar">
+              <button type="button" class="seg-pill" data-win="1h">1 hour</button>
+              <button type="button" class="seg-pill" data-win="6h">6 hours</button>
+              <button type="button" class="seg-pill" data-win="24h">24 hours</button>
+              <button type="button" class="seg-pill" data-win="7d">7 days</button>
+              <button type="button" class="seg-pill active" data-win="30d">30 days</button>
+              <button type="button" class="seg-pill" data-win="all">All</button>
+            </div>
+            <button type="button" id="reqRefreshBtn" class="btn-secondary btn-sm">Refresh</button>
+          </div>
+
+          <div class="underline-tabs" id="reqEndpointTabs" style="margin-bottom:14px">
+            <button type="button" class="u-tab active" data-reqep="all">All</button>
+            <button type="button" class="u-tab" data-reqep="search">Search</button>
+            <button type="button" class="u-tab" data-reqep="agent">Agent</button>
+            <button type="button" class="u-tab" data-reqep="contents">Contents</button>
+            <button type="button" class="u-tab" data-reqep="answer">Answer</button>
+            <button type="button" class="u-tab" data-reqep="visual">Visual</button>
+            <button type="button" class="u-tab" data-reqep="mcp">MCP</button>
+          </div>
+
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:14px">
+            <select id="reqFilterSource" class="select-filter">
+              <option value="all">All sources</option>
+              <option value="api">api</option>
+              <option value="playground">playground</option>
+              <option value="mcp">mcp</option>
+            </select>
+            <select id="reqFilterStatus" class="select-filter">
+              <option value="all">All statuses</option>
+              <option value="2xx">2xx Success</option>
+              <option value="429">429 Rate limited</option>
+              <option value="4xx">4xx Client error</option>
+              <option value="5xx">5xx Server error</option>
+            </select>
+            <select id="reqFilterType" class="select-filter">
+              <option value="all">All search types</option>
+              <option value="auto">auto</option>
+              <option value="deep">deep</option>
+              <option value="fast">fast</option>
+              <option value="neural">neural</option>
+              <option value="contents">contents</option>
+              <option value="drilldown">drilldown</option>
+            </select>
+            <select id="reqFilterKey" class="select-filter">
+              <option value="all">All API keys</option>
+            </select>
+            <input id="reqSearchInput" class="field-input" style="min-width:210px;margin-left:auto" placeholder="Filter by query or Request ID…" />
+          </div>
+
+          <div class="exa-table-wrap">
+            <table class="exa-table clickable">
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>Query</th>
+                  <th>Request ID</th>
+                  <th>Source</th>
+                  <th>API key</th>
+                  <th>Status</th>
+                  <th>Duration</th>
+                  <th>Cost</th>
+                  <th>Search type</th>
+                  <th>Results</th>
+                </tr>
+              </thead>
+              <tbody id="reqTableBody"></tbody>
+            </table>
+          </div>
+          <div id="reqSummaryFoot" class="muted" style="margin-top:10px"></div>
+        </div>
+      </section>
+
+      <!-- ==================== 9. API KEYS (/api-keys) ==================== -->
+      <section id="view-keys" class="console-view hidden">
+        <div class="page-wrap">
+          <div class="team-summary-grid">
+            <div>
+              <div class="ts-label">Current Team</div>
+              <div id="keysTeamName" class="ts-val">—</div>
+            </div>
+            <div>
+              <div class="ts-label">Team ID</div>
+              <div class="ts-val">
+                <span id="keysTeamId" class="mono">—</span>
+                <button type="button" id="copyTeamIdBtn" class="icon-btn" title="Copy Team ID">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                </button>
+              </div>
+            </div>
+            <div>
+              <div class="ts-label">Search Rate Limit</div>
+              <div id="keysTeamQps" class="ts-val mono">10 QPS</div>
+            </div>
+          </div>
+
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px">
+            <h2 style="margin:0;font-size:16px;font-weight:600">API keys</h2>
+            <button type="button" id="openCreateKeyBtn" class="btn-primary">+ Create Key</button>
+          </div>
+
+          <div class="exa-table-wrap">
+            <table class="exa-table">
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Secret Key</th>
+                  <th>QPS</th>
+                  <th>Last used</th>
+                  <th>Created</th>
+                  <th style="text-align:right">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="keysTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 10. BILLING & QUOTAS (/billing) ==================== -->
+      <section id="view-billing" class="console-view hidden">
+        <div class="page-wrap">
+          <div style="display:grid;grid-template-columns:1fr 1.2fr;gap:16px;margin-bottom:20px">
+            <div class="exa-card" style="display:flex;flex-direction:column;justify-content:space-between">
+              <div>
+                <div class="muted">Enterprise Plan &amp; Balance</div>
+                <div id="billBalanceNum" class="usage-big-num" style="margin:8px 0 4px">$10.00</div>
+                <div class="dim">Self-Hosted Enterprise SSO Workspace · 内部核算等价额度</div>
+              </div>
+              <div style="margin-top:18px;display:flex;gap:8px">
+                <span class="status-pill ok">Active · Zero External Per-Search Fee</span>
+              </div>
+            </div>
+
+            <div class="exa-card">
+              <h3 class="exa-card-title" style="margin-bottom:8px">Current Plan · Renhe Enterprise SSO</h3>
+              <p class="dim" style="margin:0 0 12px">
+                本平台采用自建多源并发引擎与公司内部远程模型推理集群，对外无第三方商业搜索引擎按次扣费。下方单价用于 Usage Spend 面板的等价成本核算与业务线分摊参考：
+              </p>
+              <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px;font-size:12.3px">
+                <div style="padding:8px 10px;border:1px solid var(--border);border-radius:6px"><b>Search (Fast / Auto)</b><div class="mono muted">$4.00 – $5.00 / 1k reqs</div></div>
+                <div style="padding:8px 10px;border:1px solid var(--border);border-radius:6px"><b>Search (Deep Multi-hop)</b><div class="mono muted">$15.00 / 1k reqs</div></div>
+                <div style="padding:8px 10px;border:1px solid var(--border);border-radius:6px"><b>Contents Extraction</b><div class="mono muted">$1.00 / 1k pages</div></div>
+                <div style="padding:8px 10px;border:1px solid var(--border);border-radius:6px"><b>Answer &amp; Agent</b><div class="mono muted">$5.00 – $15.00 / 1k runs</div></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 11. TEAM & SSO SETTINGS (/team-settings) ==================== -->
+      <section id="view-team" class="console-view hidden">
+        <div class="page-wrap">
+          <div class="exa-card" style="margin-bottom:18px">
+            <h3 class="exa-card-title" style="margin-bottom:12px">Workspace Details</h3>
+            <form id="teamRenameForm" style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap">
+              <div style="flex:1;min-width:240px">
+                <label class="muted" style="display:block;margin-bottom:4px">Team / Workspace Name</label>
+                <input id="teamNameInput" class="field-input btn-full" />
+              </div>
+              <div>
+                <label class="muted" style="display:block;margin-bottom:4px">Team ID</label>
+                <input id="teamIdReadonly" class="field-input mono" readonly />
+              </div>
+              <button type="submit" class="btn-primary">Save changes</button>
+            </form>
+          </div>
+
+          <div class="exa-card" style="margin-bottom:18px">
+            <div class="exa-card-head">
+              <h3 class="exa-card-title">Renhe OIDC Single Sign-On</h3>
+              <span id="teamSsoStatusBadge" class="status-pill ok">OIDC</span>
+            </div>
+            <div id="teamSsoDetails" class="dim" style="line-height:1.7"></div>
+          </div>
+
+          <div class="exa-card">
+            <div class="exa-card-head">
+              <h3 class="exa-card-title">Workspace Members</h3>
+              <span class="muted">Synced automatically on Renhe SSO sign-in (indexed by OIDC <code>sub</code>)</span>
+            </div>
+            <div class="exa-table-wrap">
+              <table class="exa-table">
+                <thead>
+                  <tr>
+                    <th>Member</th>
+                    <th>Email</th>
+                    <th>OIDC Subject (sub)</th>
+                    <th>Roles</th>
+                    <th>Last sign-in</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody id="teamMembersBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 12. TEMPLATES (/templates) ==================== -->
+      <section id="view-templates" class="console-view hidden">
+        <div class="page-wrap">
+          <div class="home-quick-grid" id="templatesGrid"></div>
+        </div>
+      </section>
+
+    </div>
   </div>
 </div>
 
-<!-- Floating Citation Preview Popover (Exa / Perplexity style) -->
-<div id="citePopover" class="cite-popover hidden" role="tooltip"></div>
+<!-- =========================================================================
+     SHARED OVERLAYS: REQUEST INSPECTOR DRAWER, DRILLDOWN, MODALS & TOOLTIPS
+     ========================================================================= -->
 
-<!-- Slide-Over Webpage Deep Inspector Drawer -->
-<div id="drillBackdrop" class="drawer-backdrop hidden"></div>
-<aside id="drillDrawer" class="drill-drawer hidden" aria-label="原网页深度解析">
-  <div class="dd-head">
-    <div class="dd-nav">
-      <button id="ddBackBtn" class="btn-secondary btn-xs hidden" type="button">← 返回</button>
-      <span class="dd-title-tag">原网页深度解析</span>
-    </div>
-    <button id="ddCloseBtn" class="icon-btn" type="button" aria-label="关闭">✕</button>
+<!-- 1. Exa Request History Slide-Over Inspector Drawer -->
+<div id="reqDrawerBackdrop" class="drawer-backdrop hidden"></div>
+<aside id="reqDrawer" class="slide-drawer hidden" aria-label="Request detail">
+  <div class="drawer-head">
+    <div id="reqDrawerTitle" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"></div>
+    <button id="closeReqDrawerBtn" class="icon-btn" type="button">✕</button>
   </div>
-  <div id="ddBody" class="dd-body"></div>
+  <div id="reqDrawerBody" class="drawer-body"></div>
 </aside>
 
-<!-- Fullscreen Image Lightbox -->
+<!-- 2. Webpage Deep Drilldown Slide-Over Drawer -->
+<div id="drillBackdrop" class="drawer-backdrop hidden"></div>
+<aside id="drillDrawer" class="slide-drawer hidden" aria-label="Webpage deep inspector">
+  <div class="drawer-head">
+    <div style="display:flex;align-items:center;gap:8px">
+      <button id="ddBackBtn" class="btn-secondary btn-xs hidden" type="button">← Back</button>
+      <span style="font-weight:600;font-size:13.5px">Webpage Deep Drilldown</span>
+    </div>
+    <button id="ddCloseBtn" class="icon-btn" type="button">✕</button>
+  </div>
+  <div id="ddBody" class="drawer-body"></div>
+</aside>
+
+<!-- 3. Create / Edit API Key Modal -->
+<div id="keyModalBackdrop" class="modal-backdrop hidden">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h3 id="keyModalTitle">Create API key</h3>
+      <button id="closeKeyModalBtn" class="icon-btn" type="button">✕</button>
+    </div>
+    <form id="keyModalForm">
+      <div class="modal-body">
+        <input type="hidden" id="keyModalId" value="" />
+        <div style="margin-bottom:14px">
+          <label style="display:block;font-size:12px;font-weight:600;margin-bottom:5px">API key name</label>
+          <input id="keyModalName" class="field-input btn-full" placeholder="e.g. production-agent" required />
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+          <div>
+            <label style="display:block;font-size:12px;font-weight:600;margin-bottom:5px">Rate limit (QPS)</label>
+            <input id="keyModalQps" type="number" min="1" max="500" value="10" class="field-input btn-full mono" />
+          </div>
+          <div>
+            <label style="display:block;font-size:12px;font-weight:600;margin-bottom:5px">Total quota (optional)</label>
+            <input id="keyModalQuota" type="number" min="1" placeholder="Unlimited" class="field-input btn-full mono" />
+          </div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" id="cancelKeyModalBtn" class="btn-secondary">Cancel</button>
+        <button type="submit" id="submitKeyModalBtn" class="btn-primary">Create a Key</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- 4. MCP & Agent Integration Modal -->
+<div id="mcpModalBackdrop" class="modal-backdrop hidden">
+  <div class="modal-card wide">
+    <div class="modal-head">
+      <h3>Connect WideSeek MCP &amp; OpenAI SDK</h3>
+      <button id="closeMcpModalBtn" class="icon-btn" type="button">✕</button>
+    </div>
+    <div class="modal-body">
+      <p class="dim" style="margin-top:0">将下方配置粘贴至 Claude Code、Cursor、Antigravity 或任何兼容 MCP / OpenAI SDK 的 Agent 框架：</p>
+      <div class="code-card" style="margin-bottom:14px">
+        <div class="code-card-bar"><span class="mono muted">1. Streamable HTTP MCP (/mcp)</span><button type="button" class="btn-secondary btn-xs mcp-copy-btn" data-target="mcpModalJson">Copy</button></div>
+        <pre class="code-pre"><code id="mcpModalJson"></code></pre>
+      </div>
+      <div class="code-card">
+        <div class="code-card-bar"><span class="mono muted">2. OpenAI SDK Compatible (/v1/chat/completions)</span><button type="button" class="btn-secondary btn-xs mcp-copy-btn" data-target="mcpModalOpenai">Copy</button></div>
+        <pre class="code-pre"><code id="mcpModalOpenai"></code></pre>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 5. Ctrl+K Quick Command Palette -->
+<div id="cmdModalBackdrop" class="modal-backdrop hidden">
+  <div class="modal-card">
+    <div style="padding:12px 14px;border-bottom:1px solid var(--border)">
+      <input id="cmdSearchInput" class="field-input btn-full" placeholder="Jump to page or playground… (Search, Usage, Requests, API Keys)" />
+    </div>
+    <div id="cmdListBody" style="padding:6px;max-height:300px;overflow-y:auto"></div>
+  </div>
+</div>
+
+<!-- Floating Tooltips & Lightbox -->
+<div id="citePopover" class="cite-popover hidden" role="tooltip"></div>
+<div id="chartTooltip" class="chart-tooltip hidden"></div>
 <div id="lightbox" class="lightbox hidden">
-  <button id="lbClose" class="lightbox-close" type="button" aria-label="关闭预览">✕</button>
+  <button id="lbClose" class="lightbox-close" type="button">✕</button>
   <img id="lbImg" src="" alt="" referrerpolicy="no-referrer" />
   <div id="lbCaption" class="lightbox-caption"></div>
 </div>
 
-<!-- Modal: Agent & Developer Integration (MCP / OpenAI SDK / REST API / Visual API) -->
-<div id="devModal" class="modal-backdrop hidden">
-  <div class="modal-card">
-    <div class="modal-head">
-      <div>
-        <h3>将 WideSeek 接入你的 AI Agent</h3>
-        <div class="dim">精准意图路由 · 同源权威去重 · 深度多跳 & 以图深搜 · 标准 MCP / OpenAI / REST</div>
-      </div>
-      <button id="closeDevBtn" class="icon-btn" type="button">✕</button>
-    </div>
-    <div class="modal-body">
-      <div class="dev-key-box">
-        <label>客户端 API Key（仅当服务端启用 <code>WIDESEEK_AUTH_REQUIRED=true</code> 时必填）：</label>
-        <div class="dev-key-row">
-          <input id="clientKeyInput" type="password" placeholder="wsk_xxxxxxxxxxxxxxxx（本地调试可留空）" />
-          <button id="saveKeyBtn" class="btn-primary btn-sm" type="button">保存</button>
-        </div>
-      </div>
-
-      <div class="dev-section">
-        <div class="dev-sec-head">
-          <h4>1. MCP 接入（Cursor / Claude / Antigravity / OpenClaw 等 Agent 原生调用）</h4>
-          <button class="btn-secondary btn-xs btn-copy" data-copy="mcpSnippet" type="button">复制</button>
-        </div>
-        <pre class="code-block"><code id="mcpSnippet"></code></pre>
-      </div>
-
-      <div class="dev-section">
-        <div class="dev-sec-head">
-          <h4>2. OpenAI SDK 无缝接入（<code>/v1/chat/completions</code>）</h4>
-          <button class="btn-secondary btn-xs btn-copy" data-copy="openaiSnippet" type="button">复制</button>
-        </div>
-        <pre class="code-block"><code id="openaiSnippet"></code></pre>
-      </div>
-
-      <div class="dev-section">
-        <div class="dev-sec-head">
-          <h4>3. REST API（精准检索 / Deep 多跳 / 以图深搜）</h4>
-          <button class="btn-secondary btn-xs btn-copy" data-copy="curlSnippet" type="button">复制</button>
-        </div>
-        <pre class="code-block"><code id="curlSnippet"></code></pre>
-      </div>
-    </div>
-  </div>
-</div>
-
-<script src="/ui/app.js?v=20261204b"></script>
+<script src="/ui/landing.js?v=20261208b"></script>
+<script src="/ui/app.js?v=20261208b"></script>
 </body>
 </html>

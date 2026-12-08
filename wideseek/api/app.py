@@ -14,6 +14,8 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 
 from ..auth import ApiKeyManager, require_scope, verify_admin
+from .console import TelemetryASGIMiddleware
+from .console import router as console_router
 from .schemas import (
     AgentChatRequestIn,
     AnswerRequestIn,
@@ -81,14 +83,14 @@ def create_app() -> FastAPI:
     app = FastAPI(
         title="WideSeek",
         version="0.4.0",
-        description=(
-            "Self-hosted Exa-style web search & multi-turn Search Agent platform: "
-            "26 vertical categories, media & citation extraction, deep page drill-down, "
-            "third-party API Key auth, OpenAI-compatible /v1 endpoints, and MCP server."
-        ),
+        description="WideSeek Enterprise Search & Agent API",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
         lifespan=lifespan,
     )
 
+    app.add_middleware(TelemetryASGIMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
@@ -96,6 +98,7 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+    app.include_router(console_router)
 
     # ------------------------------------------------------------------ categories
     @app.get("/categories")
@@ -740,22 +743,39 @@ def create_app() -> FastAPI:
             log.exception("eval failed")
             raise HTTPException(500, str(e)) from e
 
-    # ------------------------------------------------------------------ UI
+    # ------------------------------------------------------------------ UI & Exa-style SPA routes
     web_dir = PROJECT_ROOT / "web"
     if web_dir.exists():
         app.mount("/ui", StaticFiles(directory=str(web_dir), html=True), name="ui")
 
+        def _render_spa() -> HTMLResponse:
+            return HTMLResponse(
+                (web_dir / "index.html").read_text(encoding="utf-8"),
+                headers={"Cache-Control": "no-cache"},
+            )
+
         @app.get("/", response_class=HTMLResponse, include_in_schema=False)
-        async def index_page():
-            return HTMLResponse((web_dir / "index.html").read_text(encoding="utf-8"))
+        @app.get("/login", response_class=HTMLResponse, include_in_schema=False)
+        @app.get("/docs", response_class=HTMLResponse, include_in_schema=False)
+        @app.get("/docs/{subpage}", response_class=HTMLResponse, include_in_schema=False)
+        @app.get("/home", response_class=HTMLResponse, include_in_schema=False)
+        @app.get("/usage", response_class=HTMLResponse, include_in_schema=False)
+        @app.get("/request-history", response_class=HTMLResponse, include_in_schema=False)
+        @app.get("/api-keys", response_class=HTMLResponse, include_in_schema=False)
+        @app.get("/billing", response_class=HTMLResponse, include_in_schema=False)
+        @app.get("/team-settings", response_class=HTMLResponse, include_in_schema=False)
+        @app.get("/templates", response_class=HTMLResponse, include_in_schema=False)
+        @app.get("/playground/{subpage}", response_class=HTMLResponse, include_in_schema=False)
+        async def spa_entry(subpage: str | None = None):
+            return _render_spa()
 
         @app.get("/favicon.ico", include_in_schema=False)
         async def favicon():
             svg = (
                 '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28">'
-                '<rect width="28" height="28" rx="7" fill="#1F40ED"/>'
-                '<circle cx="14" cy="14" r="6" fill="none" stroke="#fff" stroke-width="2"/>'
-                '<circle cx="14" cy="14" r="2" fill="#fff"/></svg>'
+                '<rect width="28" height="28" rx="6" fill="#1818EB"/>'
+                '<path d="M14 6L21.5 20H6.5L14 6Z" fill="none" stroke="#fff" stroke-width="2.1" stroke-linejoin="round"/>'
+                '<circle cx="14" cy="15.5" r="2" fill="#fff"/></svg>'
             )
             return Response(content=svg, media_type="image/svg+xml")
 
