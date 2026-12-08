@@ -47,15 +47,23 @@ class WikipediaProvider(SearchProvider):
             cache_key=ck,
             cache_ttl=3600 * 6,
         )
+        from ..retrieval.quality import extract_query_anchors
+
         rows = ((data or {}).get("query") or {}).get("search") or []
+        spec = extract_query_anchors(pq)
         hits: list[SearchHit] = []
         n = max(len(rows), 1)
         for i, r in enumerate(rows):
             title = (r.get("title") or "").strip()
             if not title:
                 continue
-            url = f"https://{lang}.wikipedia.org/wiki/{quote(title.replace(' ', '_'))}"
             snippet = strip_html(r.get("snippet") or "")
+            # Reject loose OR-matched unrelated Wikipedia entries (e.g. matching only a city name like "贵阳")
+            if spec.distinctive_terms:
+                blob = f"{title} {snippet}".lower()
+                if not any(d in blob for d in spec.distinctive_terms):
+                    continue
+            url = f"https://{lang}.wikipedia.org/wiki/{quote(title.replace(' ', '_'))}"
             hits.append(
                 SearchHit(
                     url=url,
@@ -63,7 +71,7 @@ class WikipediaProvider(SearchProvider):
                     snippet=snippet[:400],
                     source="wikipedia",
                     score=1.0 - i / (n + 1),
-                    rank=i,
+                    rank=len(hits),
                     published_date=to_iso_date(r.get("timestamp")),
                     category="encyclopedia",
                     lang=lang,

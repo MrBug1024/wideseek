@@ -19,11 +19,13 @@ import asyncio
 import datetime as dt
 import json
 import logging
+import re
 import time
 from typing import Any, AsyncIterator
 
 from ..config import get_settings
 from ..llm.client import LLMClient
+from ..retrieval.intent_guard import IntentSpec, build_intent, fallback_query, guard_query
 from ..retrieval.orchestrator import Orchestrator, SearchRequest
 from ..utils import normalize_url
 
@@ -35,25 +37,35 @@ AGENT_TOOLS: list[dict[str, Any]] = [
         "function": {
             "name": "web_search",
             "description": (
-                "Search the open global and domestic web across multiple live engines (Google, Brave, Toutiao, "
-                "360, Sogou, Naver, Seznam, Google News, Wikipedia, GitHub, arXiv, OpenAlex, Semantic Scholar, "
-                "PubMed, StackOverflow, HuggingFace, CSDN, V2EX, HackerNews). "
-                "Call with concise keywords (2-6 words). You can invoke multiple web_search calls in parallel "
-                "(e.g., Chinese + English queries, or different angles/entities)."
+                "Precision Agent Search Engine (like Exa): automatically routes your query ONLY to the relevant "
+                "high-signal sources (official docs, GitHub, arXiv/OpenAlex/Semantic Scholar, PubMed, StackOverflow, "
+                "HuggingFace, Wikipedia, Google/360/Sogou/Toutiao/Seznam/News), strictly filters out irrelevant noise, "
+                "and collapses syndicated reposts to keep only the single most authoritative/original source. "
+                "Use crisp 2-6 word queries. Use mode='deep' for hard/obscure questions requiring multi-hop link following."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "query": {
                         "type": "string",
-                        "description": "Concise search keywords (avoid full conversational sentences; supports quotes and technical terms).",
+                        "description": "Concise search keywords (2-6 words, no conversational filler; supports exact quotes).",
                     },
                     "num_results": {
                         "type": "integer",
                         "default": 8,
                         "minimum": 1,
                         "maximum": 15,
-                        "description": "Number of top results to return.",
+                        "description": "Max high-precision results to return.",
+                    },
+                    "mode": {
+                        "type": "string",
+                        "enum": ["fast", "auto", "deep"],
+                        "default": "fast",
+                        "description": "fast=instant precision-filtered & canonical-deduped search; auto=adds livecrawl+LLM rerank; deep=multi-hop deep search following buried citations & follow-up entities.",
+                    },
+                    "category": {
+                        "type": "string",
+                        "description": "Optional vertical hint (e.g. 'research paper', 'github', 'documentation', 'news', 'people', 'company', 'finance', 'medical'). Omit for smart automatic routing.",
                     },
                     "time_range": {
                         "type": "string",
@@ -122,6 +134,37 @@ AGENT_TOOLS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "visual_search",
+            "description": (
+                "Deep Visual Intelligence Search from an image URL: extracts EXIF/XMP/GPS metadata, runs multimodal "
+                "Vision forensic analysis (OCR text, watermarks, logos, entities, landmarks, products), and executes "
+                "multi-angle canonical web search to uncover all related background, original sources, and facts."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "image_url": {
+                        "type": "string",
+                        "description": "Public http/https URL of the photo/image to analyze and trace across the web.",
+                    },
+                    "focus_query": {
+                        "type": "string",
+                        "description": "Optional specific question about the image.",
+                    },
+                    "num_results": {
+                        "type": "integer",
+                        "default": 8,
+                        "minimum": 1,
+                        "maximum": 12,
+                    },
+                },
+                "required": ["image_url"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "search_images",
             "description": (
                 "Search public images across domestic and global image indexes (360 Images + Wikimedia Commons). "
@@ -174,6 +217,10 @@ AGENT_TOOLS: list[dict[str, Any]] = [
 ]
 
 
+# Tools whose free-text query is subject to the query faithfulness guard.
+_QUERY_TOOLS = ("web_search", "search_images", "search_videos")
+
+
 def _start_date_from_range(time_range: str | None) -> str | None:
     if not time_range:
         return None
@@ -186,13 +233,27 @@ def _call_key(name: str, args: dict[str, Any]) -> str:
     """Canonical identity of a tool call, used to detect redundant repeated calls within a turn."""
     if name == "read_webpage":
         return f"read_webpage|{normalize_url(str(args.get('url') or ''))}"
+    if name == "visual_search":
+        return f"visual_search|{normalize_url(str(args.get('image_url') or ''))}|{str(args.get('focus_query') or '').strip().lower()}"
     q = " ".join(str(args.get("query") or "").lower().split())
     extra = "|".join(
         f"{k}={json.dumps(args[k], sort_keys=True, ensure_ascii=False)}"
-        for k in ("time_range", "include_domains", "exclude_domains", "language")
+        for k in ("mode", "category", "time_range", "include_domains", "exclude_domains", "language")
         if args.get(k)
     )
     return f"{name}|{q}|{extra}"
+
+
+_GREETING_ONLY_RE = re.compile(
+    r"^\s*(你好|您好|嗨|哈喽|早上好|下午好|晚上好|谢谢|多谢|感谢|再见|拜拜|你是谁|你叫什么|你能做什么|"
+    r"hi|hello|hey|thanks|thank you|bye|who are you|what can you do)[!！?？.。,\s]*$",
+    re.I,
+)
+
+
+def _is_greeting_only(text: str) -> bool:
+    t = (text or "").strip()
+    return not t or len(t) <= 3 or bool(_GREETING_ONLY_RE.match(t))
 
 
 def _domain_of(url: str) -> str:
@@ -258,11 +319,12 @@ def _aggregate_assets(results: list[dict[str, Any]]) -> tuple[dict[str, list[dic
 
 
 class _EvidencePool:
-    """Maintains deduplicated, stably-numbered [1]..[N] sources collected across all tool calls."""
+    """Maintains URL- and content-deduplicated, stably-numbered [1]..[N] canonical sources."""
 
     def __init__(self) -> None:
         self._items: list[dict[str, Any]] = []
         self._by_norm: dict[str, int] = {}  # norm_url -> 1-based index
+        self._by_title: dict[str, int] = {}  # normalized canonical title -> 1-based index
         self.providers_used: list[str] = []
 
     def add_providers(self, names: list[str]) -> None:
@@ -270,18 +332,59 @@ class _EvidencePool:
             if p and p not in self.providers_used:
                 self.providers_used.append(p)
 
+    @staticmethod
+    def _auth_score(item: dict[str, Any]) -> float:
+        auth = item.get("authority") or {}
+        if isinstance(auth, dict) and auth.get("score") is not None:
+            return float(auth["score"])
+        ex = item.get("extra") or {}
+        if ex.get("authority_score") is not None:
+            return float(ex["authority_score"])
+        return 0.5
+
     def upsert(self, item: dict[str, Any]) -> int:
+        from ..retrieval.quality import normalize_title_for_dedup
+
         url = (item.get("url") or "").strip()
         nu = normalize_url(url)
         if not nu:
             return 0
-        if nu in self._by_norm:
-            idx = self._by_norm[nu]
-            prev = self._items[idx - 1]
+
+        ntitle = normalize_title_for_dedup(str(item.get("title") or ""))
+        existing_idx = self._by_norm.get(nu)
+        is_title_dup = False
+        if existing_idx is None and len(ntitle) >= 10 and ntitle in self._by_title:
+            existing_idx = self._by_title[ntitle]
+            is_title_dup = True
+
+        if existing_idx is not None:
+            prev = self._items[existing_idx - 1]
+            # If this is a syndicated duplicate from a MORE authoritative origin, upgrade the canonical URL
+            if is_title_dup:
+                new_auth = self._auth_score(item)
+                old_auth = self._auth_score(prev)
+                prev["duplicate_count"] = int(prev.get("duplicate_count") or 0) + 1
+                old_dom = _domain_of(str(prev.get("url") or ""))
+                new_dom = _domain_of(url)
+                if new_auth > old_auth + 0.08:
+                    also = list(prev.get("also_seen_on") or [])
+                    if old_dom and old_dom not in also:
+                        also.append(old_dom)
+                    prev["url"] = url
+                    prev["authority"] = item.get("authority") or prev.get("authority")
+                    prev["also_seen_on"] = also[:4]
+                    self._by_norm[nu] = existing_idx
+                else:
+                    also = list(prev.get("also_seen_on") or [])
+                    if new_dom and new_dom != old_dom and new_dom not in also:
+                        also.append(new_dom)
+                    prev["also_seen_on"] = also[:4]
+                    self._by_norm[nu] = existing_idx
+
             # Merge richer data (e.g. full text / outline / media from read_webpage) into existing hit
             if item.get("text") and len(str(item["text"])) > len(str(prev.get("text") or "")):
                 prev["text"] = item["text"]
-            if item.get("title") and len(str(item["title"])) > len(str(prev.get("title") or "")):
+            if item.get("title") and len(str(item["title"])) > len(str(prev.get("title") or "")) and not is_title_dup:
                 prev["title"] = item["title"]
             if item.get("outline") and not prev.get("outline"):
                 prev["outline"] = item["outline"]
@@ -302,10 +405,13 @@ class _EvidencePool:
                 prev["media"] = prev_m
             if float(item.get("score") or 0) > float(prev.get("score") or 0):
                 prev["score"] = item["score"]
-            return idx
+            return existing_idx
+
         self._items.append(dict(item))
         idx = len(self._items)
         self._by_norm[nu] = idx
+        if len(ntitle) >= 10:
+            self._by_title[ntitle] = idx
         return idx
 
     @property
@@ -314,37 +420,54 @@ class _EvidencePool:
 
 
 class SearchAgent:
-    """Standard autonomous multi-step tool-calling research Agent."""
+    """Precision-first autonomous multi-step tool-calling research Agent (with multimodal vision)."""
 
     MAX_STEPS = 6
+    # How many off-topic queries we tolerate before we stop trusting the planner and search A ourselves.
+    MAX_DRIFT_STRIKES = 3
+    # Opt-in concept exploration is controlled by WIDESEEK_QUERY_GUARD_ALLOW_EXPLORATION (default 0):
+    # at 0 no query that leaves the user's own question ever reaches a search engine.
 
-    def _build_system_prompt(self, prior_sources: list[dict[str, Any]]) -> str:
+    def _build_system_prompt(self, prior_sources: list[dict[str, Any]], intent: IntentSpec | None = None) -> str:
         today = dt.date.today().isoformat()
+        focus_block = ""
+        if intent is not None and intent.question:
+            anchors = " / ".join(f"「{a}」" for a in intent.anchors[:4]) or "(none — reuse the question's own keywords)"
+            focus_block = (
+                "\n\n=== CURRENT USER REQUEST — the ONLY topic you may research in this turn ===\n"
+                f"{intent.question[:600]}\n"
+                f"MANDATORY ANCHORS: {anchors}\n"
+                "Every `web_search` / `search_images` / `search_videos` query you emit MUST keep at least one mandatory "
+                "anchor verbatim. Queries that drop the anchor, translate a Chinese name into English/Pinyin, or target a "
+                "topic from an EARLIER turn are rejected or auto-rewritten by the runtime — do not spend steps on them.\n"
+                "=== END CURRENT USER REQUEST ===\n"
+            )
         prior_block = ""
         if prior_sources:
             lines = [f"- {s.get('title', '')} ({s.get('url', '')})" for s in prior_sources[:8]]
             prior_block = "\n\nPreviously retrieved URLs in this conversation (you may call read_webpage on them if the user asks to inspect them):\n" + "\n".join(lines)
         return (
-            f"You are WideSeek, an autonomous AI research & web search agent. Today is {today}.\n"
-            "You have full access to both global and domestic public web search tools (`web_search`, `read_webpage`, `search_images`, `search_videos`).\n\n"
-            "How to work like an expert research agent:\n"
-            "1. Decide autonomously whether you need live web tools. For greetings or pure reasoning that needs no external facts, answer directly without unnecessary searches.\n"
-            "2. When searching:\n"
-            "   - Write crisp, focused keyword queries (2-6 words), NOT long conversational sentences.\n"
-            "   - Use parallel tool calls freely: e.g., search Chinese AND English queries simultaneously for global tech/research topics, or compare multiple entities at once.\n"
-            "   - Evaluate the results you receive! If the first search returns weak, incomplete, or off-topic results, DO NOT give up — reformulate your query from a different angle (different keywords, English/Chinese switch, broader/narrower terms, or specific domain) and search again.\n"
-            "   - Every call must add new information: never repeat a query you already ran, and never send identical parallel calls.\n"
-            "   - If a page is reported unreadable (login wall / anti-bot), do not retry it — use other public sources.\n"
-            "3. When snippets aren't enough (for data extraction, verification, technical details, tables, dates, quotes, or when the user gives a URL):\n"
-            "   - Call `read_webpage` on the top 1-3 most authoritative URLs to read the actual page content and extract verified data.\n"
-            "4. Strict accuracy & grounding:\n"
-            "   - Never fabricate facts, statistics, quotes, URLs, or image links.\n"
-            "   - Verify entity identities carefully (never confuse two different people or companies with similar names).\n"
-            "   - If reliable public information truly cannot be found after multiple search angles, state that clearly and transparently.\n"
-            "5. Final response formatting:\n"
-            "   - Answer in the SAME language as the user; begin directly with the answer (no English/meta preamble like 'I have all the information needed').\n"
+            f"You are WideSeek, an Exa-grade precision AI web search & research agent. Today is {today}.\n"
+            "You have access to precision web tools (`web_search`, `read_webpage`, `visual_search`, `search_images`, `search_videos`).\n\n"
+            "Core search principles (Broad · Deep · Precise):\n"
+            "1. MANDATORY LIVE GROUNDING: WideSeek is a live Web Search Agent (like Exa / Perplexity). For EVERY factual, technical, documentation, version, product, news, person, company, or research question, you MUST call `web_search` (or `read_webpage` if a URL is given) FIRST so your answer is grounded in live verified sources with `[1][2]` citations. ONLY skip tools for trivial greetings like '你好' or 'hello'.\n"
+            "2. Search with surgical precision — NEVER spam vague or redundant queries:\n"
+            "   - Start with 1-2 crisp, high-signal keyword queries (2-6 words, NO conversational filler). Write them in the SAME language as the CURRENT request; only add an English variant when the target anchor itself is English (e.g. vLLM, SGLang, PyTorch) or the user explicitly asks for overseas/English sources.\n"
+            "   - NEVER translate domestic Chinese local SME/company names or domestic Chinese person names into literal English/Pinyin (e.g. NEVER invent 'Guiyang Youchuang Office Commercial Management Co Ltd') unless the user explicitly asks for overseas/LinkedIn profiles.\n"
+            "   - ALWAYS keep the core target entity (company brand / person name / technical identifier) in every follow-up query; NEVER strip it down to vague generic fragments like '贵阳 创办' or chase unrelated companies that appear in noisy results.\n"
+            "   - WideSeek automatically routes to the right sources, filters irrelevant noise, and deduplicates reposts to canonical origins. If 2-3 targeted queries return 0 genuine matches for a niche/private entity, stop promptly and report transparently rather than looping.\n"
+            "3. Go deep when it matters:\n"
+            "   - Call `read_webpage` on the 1-2 MOST AUTHORITATIVE primary URLs (official docs, GitHub, paper, original report) whenever snippets lack exact numbers, specs, tables, or dates.\n"
+            "   - If the user attaches a photo or asks about an image URL, inspect every visual detail (text/watermarks/logos/entities) and trace all related public facts across the web.\n"
+            "   - If a page is reported unreadable (login wall / anti-bot), do not retry it — rely on other public sources.\n"
+            "4. Strict accuracy, authority & efficiency:\n"
+            "   - Never fabricate facts, statistics, quotes, URLs, or image links. Never confuse similarly named people/companies.\n"
+            "   - Prioritize primary/official sources over reposts. Once you have solid verified evidence, write the final answer immediately.\n"
+            "5. Output format:\n"
+            "   - Reply in the SAME language as the user; start directly with the answer (no meta preamble).\n"
             "   - Cite claims with inline `[N]` markers matching the `source_id` numbers returned by your tool calls.\n"
-            "   - Use clean Markdown structure (headings, bullet lists, tables, code blocks) and surface verified images/links/files when helpful."
+            "   - Structure clearly with crisp Markdown headings, bullet lists, tables, or code blocks."
+            + focus_block
             + prior_block
         )
 
@@ -370,15 +493,20 @@ class SearchAgent:
                 inc_doms = args.get("include_domains") or default_include_domains
                 exc_doms = args.get("exclude_domains")
                 start_d = _start_date_from_range(args.get("time_range"))
-                # Inside the autonomous Agent loop, the Agent LLM itself evaluates all snippets
-                # and explicitly calls `read_webpage` for pages needing full content — so avoid
-                # redundant inner LLM rerank & livecrawl timeouts when mode is default "auto".
-                search_mode = "fast" if mode == "auto" else mode
+                req_mode = str(args.get("mode") or "").lower().strip()
+                if req_mode in ("fast", "auto", "deep"):
+                    # Avoid nested deep-search fanout inside multi-step Agent loops unless explicitly single-called
+                    search_mode = "auto" if (req_mode == "deep" and mode == "deep") else req_mode
+                else:
+                    # Agent itself is multi-step: in UI "深度多跳" (mode="deep"), upgrade each search to
+                    # precision LLM-reranked "auto" (zero grade-0 noise!) instead of nested 80-query explosion.
+                    search_mode = "auto" if mode == "deep" else ("fast" if mode == "auto" else mode)
+                req_cat = args.get("category") or default_category
                 resp = await orch.search(
                     SearchRequest(
                         query=q,
                         num_results=num,
-                        category=default_category,
+                        category=req_cat,
                         include_domains=inc_doms,
                         exclude_domains=exc_doms,
                         start_published_date=start_d,
@@ -387,15 +515,21 @@ class SearchAgent:
                         include_media=True,
                         include_links=True,
                         mode=search_mode,
-                        livecrawl="never",
+                        dedup_canonical=True,
+                        strict_filter=True,
+                        livecrawl="fallback" if search_mode in ("deep", "auto") else "never",
                         skip_qu_llm=True,
                     )
                 )
                 pool.add_providers(resp.providers_used)
                 obs_rows = []
                 for r in resp.results:
+                    # Hard quality admission gate into Agent evidence pool
+                    if (r.get("extra") or {}).get("llm_grade") == 0 or float(r.get("score") or 0) < 0.22:
+                        continue
                     sid = pool.upsert(r)
                     imgs = [im.get("url") for im in ((r.get("media") or {}).get("images") or [])[:2] if im.get("url")]
+                    auth = r.get("authority") or {}
                     obs_rows.append(
                         {
                             "source_id": f"[{sid}]",
@@ -404,6 +538,8 @@ class SearchAgent:
                             "snippet": (r.get("highlights") or [r.get("snippet") or ""])[0][:360],
                             "published_date": r.get("published_date"),
                             "score": r.get("score"),
+                            "authority": auth.get("label") if isinstance(auth, dict) else None,
+                            **({"merged_reposts": r["duplicate_count"]} if r.get("duplicate_count") else {}),
                             "sources": r.get("sources") or [],
                             **({"images": imgs} if imgs else {}),
                         }
@@ -412,13 +548,73 @@ class SearchAgent:
                 obs = json.dumps(
                     {
                         "query": q,
+                        "mode": search_mode,
                         "providers": resp.providers_used,
+                        "total_found": len(obs_rows),
+                        "deduped_reposts": resp.deduped_count,
+                        "filtered_noise": resp.filtered_noise_count,
+                        "results": obs_rows,
+                    },
+                    ensure_ascii=False,
+                )
+                parts = [f"精选 {len(obs_rows)} 条"]
+                if resp.deduped_count:
+                    parts.append(f"合并 {resp.deduped_count} 转载")
+                if resp.filtered_noise_count:
+                    parts.append(f"过滤 {resp.filtered_noise_count} 噪音")
+                return obs, {
+                    "summary": " · ".join(parts),
+                    "count": len(obs_rows),
+                    "deduped": resp.deduped_count,
+                    "filtered": resp.filtered_noise_count,
+                    "providers": resp.providers_used,
+                    "ms": ms,
+                }
+
+            if name == "visual_search":
+                from ..retrieval.visual_search import visual_deep_search
+
+                img_u = str(args.get("image_url") or "").strip()
+                if not img_u.startswith(("http://", "https://", "data:image/")):
+                    return json.dumps({"error": "valid image_url is required"}, ensure_ascii=False), {"summary": "无效图片地址", "count": 0, "ms": 0}
+                focus = args.get("focus_query")
+                num = max(1, min(int(args.get("num_results") or 8), 12))
+                vres = await visual_deep_search(
+                    image_base64=img_u if img_u.startswith("data:image/") else None,
+                    image_url=img_u if img_u.startswith(("http://", "https://")) else None,
+                    query=focus,
+                    num_results=num,
+                    deep=True,
+                )
+                pool.add_providers(vres.get("providers_used") or [])
+                obs_rows = []
+                for r in vres.get("results") or []:
+                    sid = pool.upsert(r)
+                    obs_rows.append(
+                        {
+                            "source_id": f"[{sid}]",
+                            "title": r.get("title") or "",
+                            "url": r.get("url") or "",
+                            "snippet": (r.get("highlights") or [r.get("snippet") or ""])[0][:340],
+                            "published_date": r.get("published_date"),
+                            "score": r.get("score"),
+                        }
+                    )
+                ms = int((time.time() - t0) * 1000)
+                obs = json.dumps(
+                    {
+                        "visual_analysis": vres.get("visual_analysis"),
                         "total_found": len(obs_rows),
                         "results": obs_rows,
                     },
                     ensure_ascii=False,
                 )
-                return obs, {"summary": f"找到 {len(obs_rows)} 条结果", "count": len(obs_rows), "providers": resp.providers_used, "ms": ms}
+                return obs, {
+                    "summary": f"以图深搜识别 {len((vres.get('visual_analysis') or {}).get('entities') or [])} 个实体 · 精选 {len(obs_rows)} 条",
+                    "count": len(obs_rows),
+                    "providers": vres.get("providers_used") or [],
+                    "ms": ms,
+                }
 
             if name == "read_webpage":
                 url = str(args.get("url") or "").strip()
@@ -608,18 +804,78 @@ class SearchAgent:
                 break
         prior_sources.reverse()
 
-        llm_msgs: list[dict[str, Any]] = [{"role": "system", "content": self._build_system_prompt(prior_sources)}]
-        for hm in messages[-10:]:
+        # Query faithfulness guard: derive the mandatory anchors from the user's OWN words so the
+        # planner cannot silently research a different topic (the #1 cause of "search A, get B/C").
+        prev_user_text = ""
+        for hm in reversed(messages[:-1]):
+            if hm.get("role") != "assistant":
+                prev_user_text = str(hm.get("content") or "").strip()
+                break
+        intent = build_intent(str(messages[-1].get("content") or ""), fallback_text=prev_user_text or None)
+        llm_msgs: list[dict[str, Any]] = [
+            {"role": "system", "content": self._build_system_prompt(prior_sources, intent)}
+        ]
+        recent = messages[-10:]
+        latest_images: list[str] = []
+        for idx_m, hm in enumerate(recent):
             role = "assistant" if hm.get("role") == "assistant" else "user"
             content = str(hm.get("content") or "").strip()
-            if content:
+            imgs = [str(im).strip() for im in (hm.get("images") or []) if str(im).strip()]
+            is_last = idx_m == len(recent) - 1
+            if role == "user" and is_last and imgs:
+                latest_images = imgs[:3]
+                # Pre-run binary metadata + Vision forensic analysis so the Agent has rich OCR/EXIF/clues immediately
+                yield {
+                    "type": "status",
+                    "stage": "visual_forensics",
+                    "step": 0,
+                    "message": "正在深度解析照片视觉线索、文字与元数据…",
+                }
+                forensic_notes: list[str] = []
+                try:
+                    from ..retrieval.visual_search import analyze_image_forensics, load_image_input
+
+                    for im_idx, raw_im in enumerate(latest_images[:2]):
+                        is_b64 = raw_im.startswith("data:image/") or not raw_im.startswith(("http://", "https://"))
+                        durl, _raw_b, meta = await load_image_input(
+                            image_base64=raw_im if is_b64 else None,
+                            image_url=raw_im if not is_b64 else None,
+                        )
+                        v_analysis = await analyze_image_forensics(durl, meta, query=content or None, model=model)
+                        yield {"type": "visual_analysis", "index": im_idx, "analysis": v_analysis}
+                        forensic_notes.append(json.dumps(v_analysis, ensure_ascii=False))
+                except Exception as e:  # noqa: BLE001
+                    log.warning("inline visual forensics skipped: %s", e)
+
+                user_txt = content or "请深度识别这张照片，并通过全网搜索找出所有相关的背景、原出处、人物/物品/地点信息与权威资料。"
+                if forensic_notes:
+                    user_txt += (
+                        "\n\n[WideSeek 图像深度解析线索 (EXIF/OCR/实体/建议检索词)]:\n"
+                        + "\n".join(forensic_notes)
+                        + "\n请基于上述视觉线索与图片本身，立即发起精准的多角度 `web_search`（必要时调用 `read_webpage`），查出与这张照片相关的全部权威信息。"
+                    )
+                parts: list[dict[str, Any]] = [{"type": "text", "text": user_txt[:6000]}]
+                for im_u in latest_images:
+                    parts.append({"type": "image_url", "image_url": {"url": im_u}})
+                llm_msgs.append({"role": "user", "content": parts})
+            elif content:
                 llm_msgs.append({"role": role, "content": content[:3000]})
+
+        last_user_text = ""
+        for hm in reversed(recent):
+            if hm.get("role") != "assistant":
+                last_user_text = str(hm.get("content") or "").strip()
+                break
 
         direct_answer: str | None = None
         steps_executed = 0
         call_memo: dict[str, int] = {}  # call_key -> step it first ran in
         unreadable_domains: dict[str, str] = {}  # domain -> first failing url
         force_answer = False
+        drift_strikes = 0
+        anchored_runs = 0  # query-bearing calls that passed the faithfulness guard
+        anchored_prev = 0  # anchored searches already executed in EARLIER steps
+        exploration_used = 0
 
         for step in range(1, self.MAX_STEPS + 1):
             yield {
@@ -638,6 +894,31 @@ class SearchAgent:
                 enable_thinking=False,
             )
             tool_calls = resp.get("tool_calls") or []
+            # Grounding guarantee: if the model tried to answer a factual/technical query purely
+            # from parametric memory on step 1, auto-run one crisp web_search to verify facts.
+            if (
+                not tool_calls
+                and step == 1
+                and steps_executed == 0
+                and not latest_images
+                and not force_answer
+                and not _is_greeting_only(last_user_text)
+            ):
+                from ..keywords import web_query
+
+                auto_q = web_query(last_user_text, max_words=7)
+                if auto_q:
+                    tool_calls = [
+                        {
+                            "id": "call_auto_ground_1",
+                            "name": "web_search",
+                            "arguments": json.dumps(
+                                {"query": auto_q, "num_results": min(num_results, 8), "mode": "deep" if mode == "deep" else "fast"},
+                                ensure_ascii=False,
+                            ),
+                        }
+                    ]
+                    resp = {"content": "", "tool_calls": tool_calls, "finish_reason": "tool_calls"}
             if not tool_calls:
                 direct_answer = resp.get("content") or ""
                 break
@@ -655,18 +936,57 @@ class SearchAgent:
                 for tc in tool_calls
             ]
 
-            # Record assistant tool_calls message in OpenAI standard format
+            # ---- Query faithfulness guard -------------------------------------------------
+            # Hard invariant: every query sent to a search engine must target the user's OWN
+            # question. Anything the planner invented (another entity, another city, another
+            # topic) is stripped before execution, and a query that is left with nothing usable
+            # is rebuilt from the user's words. Drift can therefore never reach an engine.
+            drift_notes: dict[int, dict[str, Any]] = {}
+            if intent is not None and intent.enforceable and not latest_images and not _is_greeting_only(last_user_text):
+                allow_explore = max(0, int(getattr(s, "query_guard_allow_exploration", 0) or 0))
+                for idx, pc in enumerate(parsed_calls):
+                    if pc["name"] not in _QUERY_TOOLS:
+                        continue
+                    raw_q = str(pc["args"].get("query") or "").strip()
+                    if not raw_q:
+                        continue
+                    if allow_explore and anchored_prev >= 1 and exploration_used < allow_explore:
+                        # Opt-in only: bounded concept exploration after the topic was searched.
+                        run_q, verdict = guard_query(raw_q, intent)
+                        if not verdict.ok and run_q is None:
+                            exploration_used += 1
+                            pc["args"]["exploration"] = True
+                            continue
+                    else:
+                        run_q, verdict = guard_query(raw_q, intent)
+                    if verdict.ok or not run_q:
+                        anchored_runs += 1
+                        continue
+                    # The planner searched something the user never asked for.
+                    if verdict.action == "rebuilt":
+                        drift_strikes += 1
+                    pc["args"]["original_query"] = raw_q
+                    pc["args"]["query"] = run_q
+                    anchored_runs += 1
+                    drift_notes[idx] = {
+                        "original": raw_q,
+                        "executed": run_q,
+                        "removed": list(verdict.removed),
+                        "action": verdict.action,
+                    }
+            # Record assistant tool_calls message in OpenAI standard format (post-guard, so the
+            # transcript matches what actually ran)
             llm_msgs.append(
                 {
                     "role": "assistant",
                     "content": resp.get("content") or None,
                     "tool_calls": [
                         {
-                            "id": tc["id"],
+                            "id": pc["id"],
                             "type": "function",
-                            "function": {"name": tc["name"], "arguments": tc.get("arguments", "{}")},
+                            "function": {"name": pc["name"], "arguments": json.dumps(pc["args"], ensure_ascii=False)},
                         }
-                        for tc in tool_calls
+                        for pc in parsed_calls
                     ],
                 }
             )
@@ -741,16 +1061,50 @@ class SearchAgent:
                         unreadable_domains.setdefault(dom, u)
 
             # Stall guard: a step that produced no new information means the model is looping
-            if not to_run:
+            if not to_run and drift_strikes and drift_strikes < self.MAX_DRIFT_STRIKES and pool.items == []:
+                # The planner drifted: let it re-plan once with the correction instead of giving up.
+                llm_msgs_note = (
+                    "Your last queries were rejected because they do not target the CURRENT user request. "
+                    f"Re-plan now with queries that keep at least one of these anchors verbatim: "
+                    f"{', '.join(intent.anchors[:4]) or intent.question[:80]}."
+                )
+            elif not to_run:
                 force_answer = True
                 llm_msgs_note = (
-                    "All of your last tool calls were redundant. Stop calling tools and write the final answer now "
+                    "You kept proposing queries that do not target the CURRENT user request, so no further searching "
+                    "is allowed. Write the final answer now from the evidence already gathered (state clearly what "
+                    "could not be found)."
+                    if drift_strikes
+                    else "All of your last tool calls were redundant. Stop calling tools and write the final answer now "
                     "from the evidence already gathered (state clearly what could not be found)."
                 )
             else:
                 llm_msgs_note = None
 
-            for pc, (obs_str, meta) in zip(parsed_calls, exec_results):
+            for idx_pc, (pc, (obs_str, meta)) in enumerate(zip(parsed_calls, exec_results)):
+                if idx_pc in drift_notes:
+                    dn = drift_notes[idx_pc]
+                    try:
+                        payload = json.loads(obs_str)
+                        if isinstance(payload, dict):
+                            payload["query"] = dn["executed"]
+                            payload["guard_note"] = (
+                                f"Your query {dn['original']!r} was NOT used as-is: it contained terms the user never "
+                                f"mentioned ({', '.join(dn['removed']) or 'off-topic wording'}), so the runtime "
+                                f"{'rebuilt it from' if dn['action'] == 'rebuilt' else 'sanitized it down to'} the user's "
+                                f"actual question and executed {dn['executed']!r} instead. Every query you write must be "
+                                f"about the CURRENT request only."
+                            )
+                            obs_str = json.dumps(payload, ensure_ascii=False)
+                    except Exception:  # noqa: BLE001
+                        pass
+                    meta = {
+                        **meta,
+                        "guard": dn["action"],
+                        "original_query": dn["original"],
+                        "removed_terms": dn["removed"],
+                        "summary": f"已剥离偏离词 {', '.join(dn['removed'][:3]) or '偏离内容'} → 「{dn['executed'][:36]}」",
+                    }
                 llm_msgs.append(
                     {
                         "role": "tool",
@@ -767,6 +1121,8 @@ class SearchAgent:
                     **meta,
                 }
 
+            anchored_prev = anchored_runs
+
             if llm_msgs_note:
                 llm_msgs.append({"role": "user", "content": llm_msgs_note})
 
@@ -780,8 +1136,59 @@ class SearchAgent:
                 "providers_used": pool.providers_used,
             }
 
+        # Drift safety net: if the planner never searched the user's actual topic, search it ourselves
+        # so the answer can never be grounded in the wrong subject.
+        if (
+            intent is not None
+            and intent.enforceable
+            and not latest_images
+            and not pool.items
+            and (drift_strikes > 0 or steps_executed == 0)
+            and not _is_greeting_only(last_user_text)
+        ):
+            fq = fallback_query(intent)
+            if fq:
+                yield {
+                    "type": "status",
+                    "stage": "fallback_search",
+                    "step": steps_executed + 1,
+                    "message": "已按当前问题锚点执行兜底检索…",
+                }
+                try:
+                    obs_fb, meta_fb = await self._exec_tool(
+                        orch,
+                        pool,
+                        "web_search",
+                        {"query": fq, "num_results": min(num_results, 8)},
+                        default_category=category,
+                        default_include_domains=include_domains,
+                        mode=mode,
+                    )
+                    llm_msgs.append({"role": "user", "content": f"[Fallback anchored search executed for the current request]\n{obs_fb[:6000]}"})
+                    yield {
+                        "type": "step_result",
+                        "step": steps_executed + 1,
+                        "id": "call_fallback_anchor",
+                        "name": "web_search",
+                        "args": {"query": fq},
+                        **meta_fb,
+                    }
+                    agg_media, agg_citations = _aggregate_assets(pool.items)
+                    yield {
+                        "type": "sources",
+                        "results": pool.items,
+                        "media": agg_media,
+                        "citations": agg_citations,
+                        "providers_used": pool.providers_used,
+                    }
+                    direct_answer = None
+                except Exception as e:  # noqa: BLE001
+                    log.warning("fallback anchored search failed: %s", e)
+
         # Emit final answer (either direct answer from the loop, or streamed final synthesis if max_steps hit)
+        final_parts: list[str] = []
         if direct_answer:
+            final_parts.append(direct_answer)
             # Emit cleanly in small chunks for smooth rendering
             chunk_sz = 24
             for i in range(0, len(direct_answer), chunk_sz):
@@ -795,7 +1202,23 @@ class SearchAgent:
                 }
             )
             async for tok in client.stream(llm_msgs, model=model, temperature=0.25, max_tokens=1600, enable_thinking=False):
+                final_parts.append(tok)
                 yield {"type": "token", "text": tok}
+
+        # Hygiene check: if the final answer cited zero sources (e.g. concluded "未找到公开信息"),
+        # clear unreferenced weak hits so the UI never displays unrelated cards above a "not found" answer.
+        final_text = "".join(final_parts)
+        if pool.items and not re.search(r"\[\d{1,2}\]", final_text):
+            strong = [it for it in pool.items if float(it.get("score") or 0) >= 0.65]
+            if len(strong) != len(pool.items):
+                agg_media, agg_citations = _aggregate_assets(strong)
+                yield {
+                    "type": "sources",
+                    "results": strong,
+                    "media": agg_media,
+                    "citations": agg_citations,
+                    "providers_used": pool.providers_used,
+                }
 
         yield {
             "type": "done",

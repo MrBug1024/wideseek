@@ -18,3 +18,5 @@ dist/
 config/searxng/settings.local.yml
 data/
 .pytest_cache/
+.tmp/
+testtmp/

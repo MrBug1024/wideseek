@@ -1,214 +1,455 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="dark">
+<html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>WideSeek · 面向 AI Agent 的全网自主搜索与深度解析引擎</title>
-<link rel="stylesheet" href="/ui/style.css" />
+<title>WideSeek · 面向 AI Agent 的精准全网搜索引擎</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.ico" />
+<link rel="stylesheet" href="/ui/style.css?v=20261204b" />
 </head>
 <body>
-<div class="ambient-bg" aria-hidden="true">
-  <div class="ambient-orb orb-1"></div>
-  <div class="ambient-orb orb-2"></div>
-  <div class="ambient-grid"></div>
-</div>
-
-<div class="app-shell">
-  <!-- Left Rail Sidebar -->
-  <aside id="sidebar" class="sidebar">
-    <div class="sb-top">
-      <div class="brand">
-        <div class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 32 32" fill="none">
-            <rect x="1" y="1" width="30" height="30" rx="9" fill="url(#wsGrad)" fill-opacity="0.16" stroke="url(#wsGrad)" stroke-width="1.4"/>
-            <circle cx="16" cy="16" r="7.5" stroke="url(#wsGrad)" stroke-width="1.6" stroke-dasharray="3 2.5"/>
-            <path d="M16 6.5V11M16 21V25.5M6.5 16H11M21 16H25.5" stroke="url(#wsGrad)" stroke-width="1.6" stroke-linecap="round"/>
-            <circle cx="16" cy="16" r="2.6" fill="url(#wsGrad)"/>
-            <defs>
-              <linearGradient id="wsGrad" x1="2" y1="2" x2="30" y2="30" gradientUnits="userSpaceOnUse">
-                <stop stop-color="#38BDF8"/>
-                <stop offset="1" stop-color="#818CF8"/>
-              </linearGradient>
-            </defs>
-          </svg>
-        </div>
-        <div class="brand-text">
-          <div class="brand-name">WideSeek <span class="brand-ver">v0.5</span></div>
-          <div class="brand-sub">Autonomous Web Search</div>
-        </div>
-      </div>
-
-      <button id="newChatBtn" class="btn-new-chat" type="button">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
-        <span>新建探索对话</span>
+<div class="app-root">
+  <!-- Unified Crisp Top Product Bar (Exa-grade minimal header) -->
+  <header class="app-header">
+    <div class="header-left">
+      <button id="toggleSbBtn" class="icon-btn" title="展开/收起对话历史" type="button" aria-label="切换侧边栏">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
       </button>
+      <a class="brand" href="#agent" id="brandLink">
+        <span class="brand-logo" aria-hidden="true">
+          <svg viewBox="0 0 28 28" fill="none">
+            <rect width="28" height="28" rx="7" fill="currentColor"/>
+            <circle cx="14" cy="14" r="6" stroke="#fff" stroke-width="2"/>
+            <path d="M14 5.5v3M14 19.5v3M5.5 14h3M19.5 14h3" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/>
+            <circle cx="14" cy="14" r="2" fill="#fff"/>
+          </svg>
+        </span>
+        <span class="brand-name">WideSeek</span>
+        <span class="brand-badge">Agent Search</span>
+      </a>
     </div>
 
-    <nav class="sb-nav" aria-label="主导航">
-      <button id="tabAgent" class="nav-item active" data-view="agent" type="button">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 3a14.5 14.5 0 0 0 0 18 14.5 14.5 0 0 0 0-18"/><path d="M3 12h18"/></svg>
-        <span>AI 自主搜索对话</span>
+    <!-- Center Product Mode Switcher -->
+    <nav class="mode-tabs" role="tablist" aria-label="核心工作区">
+      <button id="tabAgent" class="mode-tab active" data-view="agent" role="tab" aria-selected="true" type="button">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+        <span>Agent 研究</span>
       </button>
-      <button id="tabExplore" class="nav-item" data-view="explore" type="button">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
-        <span>API 原始检索台</span>
+      <button id="tabSearch" class="mode-tab" data-view="search" role="tab" aria-selected="false" type="button">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+        <span>Search 检索台</span>
+      </button>
+      <button id="tabVisual" class="mode-tab" data-view="visual" role="tab" aria-selected="false" type="button">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="m21 15-5-5L5 19"/></svg>
+        <span>以图深搜</span>
       </button>
     </nav>
 
-    <div class="sb-section-label">最近对话</div>
-    <div id="sessionList" class="session-list"></div>
-
-    <div class="sb-foot">
-      <div id="modelStatus" class="status-pill">
-        <span class="pulse-dot"></span>
-        <span id="modelStatusText">检测引擎状态…</span>
+    <!-- Right Controls -->
+    <div class="header-right">
+      <div id="enginePill" class="engine-pill" title="引擎与模型状态">
+        <span class="status-dot" id="statusDot"></span>
+        <span id="enginePillText">连接中…</span>
       </div>
-      <button id="openDevBtn" class="btn-glass btn-full" type="button">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
-        <span>接入其他 Agent (MCP / API)</span>
+      <select id="agentModel" class="select-compact hidden" title="切换推理模型"></select>
+      <span id="keyIndicator" class="key-badge hidden">Key</span>
+      <button id="themeToggleBtn" class="icon-btn" title="切换浅色/深色外观" type="button" aria-label="切换主题">
+        <svg id="themeIcon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
       </button>
-      <div class="sb-links">
-        <a href="/docs" target="_blank" rel="noopener">OpenAPI</a>
-        <a href="/providers" target="_blank" rel="noopener">搜索引擎</a>
-        <a href="/stats" target="_blank" rel="noopener">系统状态</a>
-      </div>
+      <button id="openDevTopBtn" class="btn-secondary btn-sm" type="button">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+        <span>API / MCP</span>
+      </button>
     </div>
-  </aside>
+  </header>
 
-  <!-- Main Workspace -->
-  <div class="workspace">
-    <header class="topbar">
-      <div class="topbar-left">
-        <button id="toggleSbBtn" class="icon-btn" title="展开/收起侧栏" type="button">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
-        </button>
-        <span id="viewTitle" class="topbar-title">AI 自主搜索</span>
-        <span id="keyIndicator" class="chip-accent hidden">Client Key</span>
-      </div>
-      <div class="topbar-right">
-        <select id="agentModel" class="model-select hidden" title="切换推理模型"></select>
-        <button id="themeToggleBtn" class="icon-btn" title="切换深色/浅色模式" type="button">
-          <svg id="themeIcon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
-        </button>
-        <button id="openDevTopBtn" class="btn-outline" type="button">
-          <span>MCP / API 接入</span>
+  <!-- Main Workspace Area -->
+  <div class="app-body">
+    <!-- Collapsible History Rail (for Agent Conversations) -->
+    <aside id="sidebar" class="sidebar">
+      <div class="sb-header">
+        <button id="newChatBtn" class="btn-primary btn-full" type="button">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+          <span>新建研究对话</span>
         </button>
       </div>
-    </header>
-
-    <!-- VIEW 1: Autonomous Conversational Search Agent (Zero Restrictions!) -->
-    <section id="agentView" class="view-pane is-empty">
-      <div id="chatScroll" class="chat-scroll">
-        <!-- Editorial Tech Hero (Empty State) -->
-        <div id="agentHero" class="agent-hero">
-          <div class="hero-pill">
-            <span class="pulse-dot"></span>
-            <span>Global + Domestic Open Web · Autonomous Tool-Calling Agent</span>
-          </div>
-          <h1 class="hero-title">全网自主检索与深度解析</h1>
-          <p class="hero-sub">直接说出你的问题或任务——Agent 会自主规划多步搜索、切换中英文视角、打开原网页提取结构化数据与图片，无需手动限定类目或来源。</p>
-          <div class="cap-strip">
-            <span class="cap-tag">多步自主规划</span>
-            <span class="cap-tag">全球 + 国内免费多源</span>
-            <span class="cap-tag">原网页 / PDF / SPA 解析</span>
-            <span class="cap-tag">标准 MCP / OpenAI 协议</span>
-          </div>
+      <div class="sb-label">对话记录</div>
+      <div id="sessionList" class="session-list"></div>
+      <div class="sb-footer">
+        <div class="sb-cap">
+          <div class="sb-cap-title">引擎核心能力</div>
+          <div class="sb-cap-row"><span>智能意图路由</span><span class="tag-ok">ON</span></div>
+          <div class="sb-cap-row"><span>同源权威去重</span><span class="tag-ok">ON</span></div>
+          <div class="sb-cap-row"><span>严格噪音过滤</span><span class="tag-ok">ON</span></div>
         </div>
+        <div class="sb-links">
+          <a href="/docs" target="_blank" rel="noopener">OpenAPI</a>
+          <a href="/providers" target="_blank" rel="noopener">检索源</a>
+          <a href="/stats" target="_blank" rel="noopener">状态</a>
+        </div>
+      </div>
+    </aside>
 
-        <!-- Conversation Stream -->
+    <!-- ================================================================ VIEW 1: AGENT RESEARCH CHAT -->
+    <main id="agentView" class="workspace-pane is-empty">
+      <div id="chatScroll" class="chat-scroll">
+        <!-- Editorial Empty Hero -->
+        <section id="agentHero" class="hero-block">
+          <div class="hero-eyebrow">
+            <span class="eyebrow-pill">广 · 意图驱动多源</span>
+            <span class="eyebrow-pill">深 · 多跳与以图溯源</span>
+            <span class="eyebrow-pill">准 · 同源去重只留权威</span>
+          </div>
+          <h1 class="hero-heading">面向 AI Agent 的精准全网搜索引擎</h1>
+          <p class="hero-lead">
+            不是堆砌海量无关链接，而是按意图精准路由、自动剔除噪音与万次转载、深入原网页与照片线索，直出高信噪比权威依据。
+          </p>
+        </section>
+
+        <!-- Active Conversation Stream -->
         <div id="chatStream" class="chat-stream"></div>
       </div>
 
-      <!-- Clean Unrestricted Floating Composer -->
-      <div class="composer-wrap">
-        <form id="agentForm" class="composer">
-          <textarea id="agentInput" rows="2" placeholder="问任何问题、查最新动态、对比技术方案，或直接贴入网址让 Agent 深入解析…"></textarea>
-          <div class="composer-foot">
-            <div class="composer-hint">
-              <span>Agent 自动决策搜索策略与深度阅读</span>
-              <span class="kbd-hint">Enter 发送 · Shift+Enter 换行</span>
+      <!-- Floating Clean Composer (supports Drag-Drop / Paste / Upload Photos!) -->
+      <div class="composer-shell">
+        <form id="agentForm" class="composer-box">
+          <!-- Attached image preview chips -->
+          <div id="chatAttachPreview" class="attach-strip hidden"></div>
+
+          <textarea id="agentInput" rows="2" placeholder="输入研究问题、技术对比、贴入网址，或直接粘贴 / 拖拽一张照片进行全网深度溯源…"></textarea>
+
+          <div class="composer-bar">
+            <div class="composer-left">
+              <input type="file" id="chatImageInput" accept="image/*" multiple class="hidden" />
+              <button type="button" id="chatAttachBtn" class="tool-chip-btn" title="上传照片进行以图深搜（也支持 Ctrl+V 粘贴或拖拽）">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="m21 15-5-5L5 19"/></svg>
+                <span>添加图片</span>
+              </button>
+              <div class="seg-mini" role="group" aria-label="检索深度">
+                <button type="button" class="seg-mini-btn active" data-agent-mode="auto" title="精准路由 + 同源去重 + 快速响应">精准</button>
+                <button type="button" class="seg-mini-btn" data-agent-mode="deep" title="多跳检索 + 深挖原网页引用与隐藏实体">深度多跳</button>
+              </div>
+              <span class="composer-kbd">支持粘贴截图 · Enter 发送</span>
             </div>
-            <div class="composer-actions">
-              <button type="button" id="stopBtn" class="btn-stop hidden">
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2.5"/></svg>
+
+            <div class="composer-right">
+              <button type="button" id="stopBtn" class="btn-danger-soft btn-sm hidden">
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>
                 <span>停止</span>
               </button>
-              <button type="submit" id="sendBtn" class="btn-send" title="发送">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
+              <button type="submit" id="sendBtn" class="btn-send" title="发送 (Enter)">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
               </button>
             </div>
           </div>
         </form>
 
-        <!-- Clean Open-Ended Inspiration Chips (only visible on empty state) -->
+        <!-- Clean Starter Prompts (empty state only) -->
         <div id="starterGrid" class="starter-grid">
-          <button class="starter-card" type="button" data-q="调研当前主流开源大模型推理引擎（vLLM、SGLang、TensorRT-LLM）的最新架构差异与适用场景，用对比表格总结并附官方仓库和论文链接">
-            <div class="sc-title">开源大模型推理引擎深度对比</div>
-            <div class="sc-desc">多源检索 GitHub / 论文 / 技术文档并自动整理对比表</div>
+          <button class="starter-card" type="button" data-q="对比开源大模型推理引擎 vLLM、SGLang 和 TensorRT-LLM 的核心架构差异与适用场景，引用官方文档与论文并给出对比表">
+            <div class="starter-top"><span class="starter-tag">技术深研</span></div>
+            <div class="starter-title">vLLM / SGLang / TensorRT-LLM 架构对比</div>
+            <div class="starter-desc">自动路由 GitHub、arXiv 与官方文档，过滤转载噪音</div>
           </button>
-          <button class="starter-card" type="button" data-q="梳理近期全球 AI Agent 与 MCP 协议生态最重要的新进展、代表性开源项目与工程实践">
-            <div class="sc-title">追踪全球 AI Agent 与 MCP 最新动态</div>
-            <div class="sc-desc">聚合国内外实时资讯与社区讨论，交叉验证关键事实</div>
+          <button class="starter-card" type="button" data-q="查阅 Python 3.13 正式版 Free-Threaded 无 GIL 模式（PEP 703）的官方文档细节、开启方式与性能注意事项">
+            <div class="starter-top"><span class="starter-tag">官方文档</span></div>
+            <div class="starter-title">精准核查 Python 3.13 无 GIL 官方规范</div>
+            <div class="starter-desc">直连 docs.python.org 与 PEP 原文提取准确参数</div>
           </button>
-          <button class="starter-card" type="button" data-q="查找 Python 3.13 正式版的核心新特性（如 Free-Threaded GIL-free 与实验性 JIT），打开官方文档核实细节并给出示例">
-            <div class="sc-title">精准查阅官方文档并提取技术细节</div>
-            <div class="sc-desc">自动定位官方页面并调用网页阅读器解析正文与示例</div>
+          <button class="starter-card" type="button" data-q="梳理近期 AI Agent 搜索与 MCP 协议生态最重要的工程进展与代表项目，去重后只保留原始权威出处">
+            <div class="starter-top"><span class="starter-tag">权威追踪</span></div>
+            <div class="starter-title">追踪 AI Agent 与 MCP 协议最新进展</div>
+            <div class="starter-desc">多源交叉核验，合并全网同源转载只留一手来源</div>
           </button>
-          <button class="starter-card" type="button" data-q="帮我查一下小米 SU7 Ultra 最新的量产配置、实测数据与媒体评测，并附上实拍图片和视频评测链接">
-            <div class="sc-title">多模态全网信息与图文视频聚合</div>
-            <div class="sc-desc">同步检索实时新闻、实拍图片与评测视频并结构化呈现</div>
+          <button class="starter-card starter-card-visual" type="button" id="starterVisualBtn">
+            <div class="starter-top"><span class="starter-tag tag-accent">多模态深搜</span></div>
+            <div class="starter-title">上传一张照片，全网深挖全部相关信息</div>
+            <div class="starter-desc">自动提取 EXIF、文字水印、实体线索并多跳溯源原出处</div>
           </button>
         </div>
       </div>
-    </section>
+    </main>
 
-    <!-- VIEW 2: Raw Search API Console (For Engineers / Agent Builders) -->
-    <section id="exploreView" class="view-pane hidden">
-      <div class="explore-container">
-        <div class="explore-head">
-          <h2>Agent 底层检索 API 调试台</h2>
-          <p class="dim">直接调试 <code>POST /v1/search</code> 原始多源召回、相关性分级重排、媒体提取与子页面抓取，验证提供给第三方 Agent 的底层返回质量。</p>
-          <form id="exploreForm" class="explore-bar">
-            <input id="exQuery" placeholder="输入任意检索词，测试全球 + 国内多源联合召回效果…" />
-            <button type="submit" id="exGo" class="btn-primary">执行检索</button>
-          </form>
-          <div class="explore-controls">
-            <label>模式
-              <select id="exMode">
-                <option value="auto">auto (全源融合 + 分级重排)</option>
-                <option value="fast">fast (极速)</option>
-                <option value="keyword">keyword (仅实时公网)</option>
-                <option value="neural">neural (仅本地索引)</option>
-              </select>
-            </label>
-            <label>限定域名 <input id="exSite" placeholder="可选，如 github.com" size="16" /></label>
-            <label>子页下钻
-              <select id="exSubpages">
-                <option value="0">关闭</option>
-                <option value="2">前 2 个子页</option>
-                <option value="4">前 4 个子页</option>
-              </select>
-            </label>
-            <label class="chk"><input type="checkbox" id="exFulltext" /> 提取正文</label>
-            <label class="chk"><input type="checkbox" id="exDebug" checked /> 调试耗时</label>
+    <!-- ================================================================ VIEW 2: EXA-STYLE SEARCH PLAYGROUND -->
+    <main id="searchView" class="workspace-pane hidden">
+      <div class="playground-shell">
+        <!-- Left Exa-style Parameter Inspector -->
+        <aside class="pg-params">
+          <div class="pg-param-head">
+            <span class="pg-param-title">检索参数</span>
+            <button type="button" id="pgResetBtn" class="link-btn">重置</button>
           </div>
-        </div>
-        <div id="exMeta" class="meta hidden"></div>
-        <div id="exResults" class="results"></div>
+
+          <div class="param-group">
+            <label class="param-label">检索模式 <code>type</code></label>
+            <div class="seg-control" id="pgModeGroup">
+              <button type="button" class="seg-btn active" data-val="auto" title="智能路由 + 去重 + 权威重排">Auto</button>
+              <button type="button" class="seg-btn" data-val="deep" title="多跳拆解 + 追踪引用链 + 深挖原页">Deep</button>
+              <button type="button" class="seg-btn" data-val="fast" title="极速路由 + 词法过滤 + 同源去重">Fast</button>
+              <button type="button" class="seg-btn" data-val="neural" title="仅检索本地向量/BM25索引">Neural</button>
+            </div>
+            <div class="param-hint" id="pgModeHint">智能路由相关源 + 同源去重 + LLM 分级重排</div>
+          </div>
+
+          <div class="param-group">
+            <div class="param-row-between">
+              <label class="param-label" for="pgNum">返回条数 <code>numResults</code></label>
+              <span class="mono-val" id="pgNumVal">8</span>
+            </div>
+            <input type="range" id="pgNum" min="3" max="20" value="8" class="range-input" />
+          </div>
+
+          <div class="param-group">
+            <label class="param-label">质量引擎（核心区别）</label>
+            <label class="switch-row">
+              <span>同源去重（只留权威/原发）</span>
+              <input type="checkbox" id="pgDedup" checked />
+            </label>
+            <label class="switch-row">
+              <span>严格相关性过滤（拒收噪音）</span>
+              <input type="checkbox" id="pgStrict" checked />
+            </label>
+          </div>
+
+          <div class="param-group">
+            <label class="param-label" for="pgCategory">垂类意图 <code>category</code></label>
+            <select id="pgCategory" class="field-input">
+              <option value="">自动智能路由 (推荐)</option>
+              <option value="research paper">学术论文 (research paper)</option>
+              <option value="github">开源代码 (github)</option>
+              <option value="documentation">技术文档 (documentation)</option>
+              <option value="news">新闻资讯 (news)</option>
+              <option value="people">人物 / 领英 (people)</option>
+              <option value="company">公司 / 机构 (company)</option>
+              <option value="finance">金融 / 财报 (finance)</option>
+              <option value="medical">医学文献 (medical)</option>
+              <option value="dataset">数据集 (dataset)</option>
+              <option value="social">社区讨论 (social)</option>
+              <option value="image">图片 (image)</option>
+              <option value="encyclopedia">百科 (encyclopedia)</option>
+            </select>
+          </div>
+
+          <div class="param-group">
+            <label class="param-label">发布时间 <code>startPublishedDate</code></label>
+            <div class="pill-select" id="pgTimeGroup">
+              <button type="button" class="pill-opt active" data-days="">不限</button>
+              <button type="button" class="pill-opt" data-days="1">24h</button>
+              <button type="button" class="pill-opt" data-days="7">7天</button>
+              <button type="button" class="pill-opt" data-days="31">30天</button>
+              <button type="button" class="pill-opt" data-days="365">1年</button>
+            </div>
+          </div>
+
+          <div class="param-group">
+            <label class="param-label" for="pgIncludeDomains">限定域名 <code>includeDomains</code></label>
+            <input id="pgIncludeDomains" class="field-input" placeholder="如 arxiv.org, github.com" />
+          </div>
+
+          <div class="param-group">
+            <label class="param-label" for="pgExcludeDomains">排除域名 <code>excludeDomains</code></label>
+            <input id="pgExcludeDomains" class="field-input" placeholder="如 csdn.net, baijiahao.baidu.com" />
+          </div>
+
+          <div class="param-group">
+            <label class="param-label">内容提取 <code>contents</code></label>
+            <label class="switch-row">
+              <span>查询聚焦高亮 <code>highlights</code></span>
+              <input type="checkbox" id="pgHighlights" checked />
+            </label>
+            <label class="switch-row">
+              <span>提取完整正文 <code>text</code></span>
+              <input type="checkbox" id="pgFulltext" />
+            </label>
+            <label class="switch-row">
+              <span>提取媒体与引用 <code>media/links</code></span>
+              <input type="checkbox" id="pgMedia" checked />
+            </label>
+            <div class="param-row-between" style="margin-top:8px">
+              <label class="param-sub" for="pgSubpages">站内子页下钻 <code>subpages</code></label>
+              <select id="pgSubpages" class="select-mini">
+                <option value="0">0</option>
+                <option value="2">2</option>
+                <option value="4">4</option>
+              </select>
+            </div>
+          </div>
+        </aside>
+
+        <!-- Right Playground Output Stage -->
+        <section class="pg-main">
+          <div class="pg-search-header">
+            <form id="pgForm" class="pg-search-form">
+              <div class="pg-input-wrap">
+                <svg class="pg-search-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+                <input id="pgQuery" placeholder="输入给 Agent 的搜索查询，体验智能路由、同源权威去重与精准高亮…" autocomplete="off" />
+                <button type="submit" id="pgGoBtn" class="btn-primary">执行检索</button>
+              </div>
+            </form>
+            <div class="pg-presets">
+              <span class="dim">快速体验：</span>
+              <button type="button" class="preset-chip" data-q="Attention Is All You Need paper" data-mode="auto">学术论文去重</button>
+              <button type="button" class="preset-chip" data-q="vLLM PagedAttention architecture github" data-mode="auto">开源框架精准定位</button>
+              <button type="button" class="preset-chip" data-q="Python 3.13 free-threaded GIL PEP 703" data-mode="deep">Deep 多跳深挖</button>
+              <button type="button" class="preset-chip" data-q="DeepSeek R1 推理模型 技术报告" data-mode="auto">中文一手原发优先</button>
+              <button type="button" class="preset-chip" data-q="小米 SU7 Ultra 实测评测" data-mode="auto">新闻转载聚合</button>
+            </div>
+          </div>
+
+          <!-- Output Toolbar (Metrics + Visual / JSON / Code Switcher) -->
+          <div class="pg-toolbar">
+            <div id="pgMetrics" class="pg-metrics">
+              <span class="dim">POST <code>/v1/search</code> · 输入查询后实时查看结果、去重统计与可复制代码</span>
+            </div>
+            <div class="pg-view-switch" role="tablist">
+              <button type="button" class="vsw-btn active" data-out="visual">Visual</button>
+              <button type="button" class="vsw-btn" data-out="json">JSON</button>
+              <button type="button" class="vsw-btn" data-out="code">Code</button>
+            </div>
+          </div>
+
+          <!-- Stage Body -->
+          <div class="pg-stage">
+            <!-- Visual Results -->
+            <div id="pgOutVisual" class="pg-out-pane">
+              <div class="empty-stage">
+                <div class="empty-ico">
+                  <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+                </div>
+                <h3>面向 AI Agent 的精准检索调试台</h3>
+                <p class="dim">实时验证智能多源路由、同源文章权威去重、严格噪音过滤与查询聚焦高亮，并一键生成 Python / cURL / MCP 调用代码。</p>
+              </div>
+            </div>
+
+            <!-- Raw JSON View -->
+            <div id="pgOutJson" class="pg-out-pane hidden">
+              <div class="code-panel">
+                <div class="code-panel-bar">
+                  <span class="mono-label">Response JSON</span>
+                  <button type="button" id="pgCopyJsonBtn" class="btn-secondary btn-xs">复制 JSON</button>
+                </div>
+                <pre class="json-pre"><code id="pgJsonCode">// 执行一次检索后，这里将展示完整的 Agent API JSON 响应</code></pre>
+              </div>
+            </div>
+
+            <!-- Live Synced Code Generator -->
+            <div id="pgOutCode" class="pg-out-pane hidden">
+              <div class="code-lang-tabs" id="pgCodeLangTabs">
+                <button type="button" class="clang-btn active" data-lang="python">Python</button>
+                <button type="button" class="clang-btn" data-lang="curl">cURL</button>
+                <button type="button" class="clang-btn" data-lang="mcp">MCP Tool</button>
+              </div>
+              <div class="code-panel">
+                <div class="code-panel-bar">
+                  <span class="mono-label" id="pgCodeLangLabel">Python · httpx</span>
+                  <button type="button" id="pgCopyCodeBtn" class="btn-secondary btn-xs">复制代码</button>
+                </div>
+                <pre class="json-pre"><code id="pgLiveCode"></code></pre>
+              </div>
+            </div>
+          </div>
+        </section>
       </div>
-    </section>
+    </main>
+
+    <!-- ================================================================ VIEW 3: VISUAL / PHOTO DEEP SEARCH -->
+    <main id="visualView" class="workspace-pane hidden">
+      <div class="visual-shell">
+        <!-- Left Photo Input Studio -->
+        <aside class="vis-left">
+          <div class="vis-head">
+            <h2>以图深搜 · 视觉情报溯源</h2>
+            <p class="dim">上传、拖拽或粘贴任意照片，自动解析 EXIF/GPS/XMP 元数据、OCR 文字水印与视觉实体，并发起全网多角度深度检索与权威去重。</p>
+          </div>
+
+          <input type="file" id="visFileInput" accept="image/*" class="hidden" />
+          <div id="visDropzone" class="dropzone" tabindex="0" role="button" aria-label="上传或拖入照片">
+            <div id="visDropPlaceholder" class="drop-placeholder">
+              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+              <div class="drop-title">点击选择或拖拽照片到此处</div>
+              <div class="dim">支持 PNG / JPG / WebP，也支持直接 <code>Ctrl+V</code> 粘贴截图</div>
+            </div>
+            <div id="visPreviewWrap" class="vis-preview-wrap hidden">
+              <img id="visPreviewImg" src="" alt="待检索照片预览" />
+              <button type="button" id="visClearBtn" class="vis-clear-btn" title="移除图片">✕</button>
+              <div id="visFileMeta" class="vis-file-meta"></div>
+            </div>
+          </div>
+
+          <div class="param-group">
+            <label class="param-label" for="visImageUrl">或输入公开图片 URL</label>
+            <input id="visImageUrl" class="field-input" placeholder="https://example.com/photo.jpg" />
+          </div>
+
+          <div class="param-group">
+            <label class="param-label" for="visQuery">补充关注点（可选）</label>
+            <textarea id="visQuery" rows="2" class="field-input" placeholder="例如：查清图中的人物/产品型号、原出处报道或拍摄地点…（留空则全面深挖所有相关信息）"></textarea>
+          </div>
+
+          <div class="param-group">
+            <label class="switch-row">
+              <span>深度多角度溯源 <code>deep</code></span>
+              <input type="checkbox" id="visDeep" checked />
+            </label>
+            <label class="switch-row">
+              <span>提取匹配网页正文 <code>includeText</code></span>
+              <input type="checkbox" id="visFulltext" />
+            </label>
+          </div>
+
+          <button type="button" id="visGoBtn" class="btn-primary btn-full btn-lg">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+            <span>开始以图深搜</span>
+          </button>
+        </aside>
+
+        <!-- Right Visual Intelligence Output -->
+        <section class="vis-right">
+          <div class="pg-toolbar">
+            <div id="visMetrics" class="pg-metrics">
+              <span class="dim">POST <code>/v1/search/image</code> · EXIF/OCR/视觉实体 + 全网权威溯源</span>
+            </div>
+            <div class="pg-view-switch" id="visViewSwitch">
+              <button type="button" class="vsw-btn active" data-vis-out="visual">Visual</button>
+              <button type="button" class="vsw-btn" data-vis-out="json">JSON</button>
+            </div>
+          </div>
+          <div id="visOutVisual" class="vis-stage">
+            <div class="empty-stage">
+              <div class="empty-ico">
+                <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="m21 15-5-5L5 19"/></svg>
+              </div>
+              <h3>通过一张照片，挖出全网关联信息</h3>
+              <p class="dim">无论是人物、地标、硬件产品、截图界面、文档海报还是带水印照片，WideSeek 会提取全部视觉与元数据线索，并精准聚合一手权威来源。</p>
+            </div>
+          </div>
+          <div id="visOutJson" class="vis-stage hidden">
+            <div class="code-panel">
+              <div class="code-panel-bar">
+                <span class="mono-label">Visual Search Response JSON</span>
+                <button type="button" id="visCopyJsonBtn" class="btn-secondary btn-xs">复制 JSON</button>
+              </div>
+              <pre class="json-pre"><code id="visJsonCode">// 上传照片并执行以图深搜后，这里将展示完整 JSON 响应</code></pre>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
   </div>
 </div>
 
-<!-- Slide-Over Drawer: Webpage Deep Inspector -->
+<!-- Floating Citation Preview Popover (Exa / Perplexity style) -->
+<div id="citePopover" class="cite-popover hidden" role="tooltip"></div>
+
+<!-- Slide-Over Webpage Deep Inspector Drawer -->
 <div id="drillBackdrop" class="drawer-backdrop hidden"></div>
-<aside id="drillDrawer" class="drill-drawer hidden">
+<aside id="drillDrawer" class="drill-drawer hidden" aria-label="原网页深度解析">
   <div class="dd-head">
     <div class="dd-nav">
-      <button id="ddBackBtn" class="btn-glass btn-sm hidden" type="button">← 返回</button>
+      <button id="ddBackBtn" class="btn-secondary btn-xs hidden" type="button">← 返回</button>
       <span class="dd-title-tag">原网页深度解析</span>
     </div>
-    <button id="ddCloseBtn" class="icon-btn" type="button">✕</button>
+    <button id="ddCloseBtn" class="icon-btn" type="button" aria-label="关闭">✕</button>
   </div>
   <div id="ddBody" class="dd-body"></div>
 </aside>
@@ -216,49 +457,49 @@
 <!-- Fullscreen Image Lightbox -->
 <div id="lightbox" class="lightbox hidden">
   <button id="lbClose" class="lightbox-close" type="button" aria-label="关闭预览">✕</button>
-  <img id="lbImg" src="" alt="" />
+  <img id="lbImg" src="" alt="" referrerpolicy="no-referrer" />
   <div id="lbCaption" class="lightbox-caption"></div>
 </div>
 
-<!-- Modal: Agent & Developer Integration (MCP / OpenAI SDK / REST API) -->
+<!-- Modal: Agent & Developer Integration (MCP / OpenAI SDK / REST API / Visual API) -->
 <div id="devModal" class="modal-backdrop hidden">
   <div class="modal-card">
     <div class="modal-head">
       <div>
-        <h3>为你的 AI Agent 接入 WideSeek</h3>
-        <div class="dim">100% 零收费 API Key 自托管 · 全球+国内多源检索 · 标准 MCP / OpenAI / REST 协议</div>
+        <h3>将 WideSeek 接入你的 AI Agent</h3>
+        <div class="dim">精准意图路由 · 同源权威去重 · 深度多跳 & 以图深搜 · 标准 MCP / OpenAI / REST</div>
       </div>
       <button id="closeDevBtn" class="icon-btn" type="button">✕</button>
     </div>
     <div class="modal-body">
       <div class="dev-key-box">
-        <label>客户端访问密钥（仅当服务端开启 <code>WIDESEEK_AUTH_REQUIRED=true</code> 时需要）：</label>
+        <label>客户端 API Key（仅当服务端启用 <code>WIDESEEK_AUTH_REQUIRED=true</code> 时必填）：</label>
         <div class="dev-key-row">
-          <input id="clientKeyInput" type="password" placeholder="wsk_xxxxxxxxxxxxxxxx（本地体验留空即可）" />
+          <input id="clientKeyInput" type="password" placeholder="wsk_xxxxxxxxxxxxxxxx（本地调试可留空）" />
           <button id="saveKeyBtn" class="btn-primary btn-sm" type="button">保存</button>
         </div>
       </div>
 
       <div class="dev-section">
         <div class="dev-sec-head">
-          <h4>1. MCP 接入（推荐：Cursor / Claude / Antigravity / OpenClaw 等 Agent 自主调用）</h4>
-          <button class="btn-copy" data-copy="mcpSnippet" type="button">复制</button>
+          <h4>1. MCP 接入（Cursor / Claude / Antigravity / OpenClaw 等 Agent 原生调用）</h4>
+          <button class="btn-secondary btn-xs btn-copy" data-copy="mcpSnippet" type="button">复制</button>
         </div>
         <pre class="code-block"><code id="mcpSnippet"></code></pre>
       </div>
 
       <div class="dev-section">
         <div class="dev-sec-head">
-          <h4>2. OpenAI SDK 无缝对话接入（<code>/v1/chat/completions</code>，内置自主多步搜索 Agent）</h4>
-          <button class="btn-copy" data-copy="openaiSnippet" type="button">复制</button>
+          <h4>2. OpenAI SDK 无缝接入（<code>/v1/chat/completions</code>）</h4>
+          <button class="btn-secondary btn-xs btn-copy" data-copy="openaiSnippet" type="button">复制</button>
         </div>
         <pre class="code-block"><code id="openaiSnippet"></code></pre>
       </div>
 
       <div class="dev-section">
         <div class="dev-sec-head">
-          <h4>3. 标准 REST API（<code>/v1/search</code> 检索 + <code>/v1/drilldown</code> 网页深度解析）</h4>
-          <button class="btn-copy" data-copy="curlSnippet" type="button">复制</button>
+          <h4>3. REST API（精准检索 / Deep 多跳 / 以图深搜）</h4>
+          <button class="btn-secondary btn-xs btn-copy" data-copy="curlSnippet" type="button">复制</button>
         </div>
         <pre class="code-block"><code id="curlSnippet"></code></pre>
       </div>
@@ -266,6 +507,6 @@
   </div>
 </div>
 
-<script src="/ui/app.js"></script>
+<script src="/ui/app.js?v=20261204b"></script>
 </body>
 </html>

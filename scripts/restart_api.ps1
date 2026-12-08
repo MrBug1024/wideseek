@@ -21,6 +21,7 @@ if (-not $py) {
 
 New-Item -ItemType Directory -Force -Path "data" | Out-Null
 $env:PYTHONIOENCODING = "utf-8"
+& $py -c "from wideseek.searxng_mgr import is_running, start; print('SearXNG:', is_running() or start())"
 Start-Process -FilePath $py -ArgumentList "-m", "uvicorn", "wideseek.api.app:app", "--host", "127.0.0.1", "--port", "8000" `
     -RedirectStandardOutput "data\logs_api.log" -RedirectStandardError "data\logs_api_err.log" -WindowStyle Hidden
 

@@ -158,6 +158,18 @@ def _filter_bing_decoys(query: str, rows: list[SearchHit]) -> list[SearchHit]:
             log.info("bing first-token-truncated SERP rejected for %r (terms=%s)", query, terms[:5])
             return []
         if re.search(r"[\u4e00-\u9fff]", query):
+            from ..retrieval.quality import extract_zh_company_info
+
+            # Catch cn.bing.com city-prefix truncation on Chinese company names
+            # (e.g. '贵阳优创办公商业管理有限公司' -> Bing returning '贵阳市_百度百科' / '贵阳旅游攻略')
+            comps = extract_zh_company_info(query)
+            if comps:
+                brands = [c["brand"] for c in comps if c.get("brand")]
+                if brands and not any(
+                    any(b in f"{h.title} {h.snippet}" for b in brands) for h in kept[:8]
+                ):
+                    log.info("bing company-prefix-truncated SERP rejected for %r (brands=%s)", query, brands)
+                    return []
             filtered = [
                 h for h in kept
                 if any(t in f"{h.title} {h.snippet} {h.url}".lower() for t in terms)
@@ -195,6 +207,28 @@ def _worth_en_variant(orig_query: str, primary_q: str, variant: str) -> bool:
     return True
 
 
+# Noisy engines that leak irrelevant results when SearXNG uses default settings
+_BLOCKED_SEARXNG_ENGINES = {
+    "naver",
+    "gentoo",
+    "arch linux wiki",
+    "mankier",
+    "chefkoch",
+    "piratebay",
+    "kickass",
+    "solidtorrents",
+    "bt4g",
+    "wordnik",
+    "dictzone",
+    "etymonline",
+    "wiktionary",
+    "mymemory translated",
+    "lingva",
+    "wttr.in",
+    "currency",
+}
+
+
 class SearxngProvider(SearchProvider):
     name = "searxng"
     vertical = "web"
@@ -214,7 +248,10 @@ class SearxngProvider(SearchProvider):
 
         try:
             r = await (await get_client()).get(f"{self.base_url}/healthz", timeout=3.0)
-            return r.status_code == 200
+            ok = r.status_code == 200
+            if ok:
+                self._down_until = 0.0
+            return ok
         except Exception:
             return False
 
@@ -228,7 +265,7 @@ class SearxngProvider(SearchProvider):
         primary_q = web_query(pq.search_query)
         hits, reachable = await self._search(pq, limit, primary_q, variant="", pageno=pageno)
         if not reachable:
-            self._down_until = time.monotonic() + 10.0
+            self._down_until = time.monotonic() + 5.0
             return []
 
         # Secondary @en query ONLY when the English variant has real topical substance
@@ -263,8 +300,13 @@ class SearxngProvider(SearchProvider):
         if lang in _LANG_MAP:
             params["language"] = _LANG_MAP[lang]
         if pq.include_domains and len(pq.include_domains) <= 2:
-            # Domestic engines often ignore site:; use domain name as keyword (strict domain filter runs in fusion.py)
-            params["q"] = f"{query} {' '.join(d.replace('www.', '') for d in pq.include_domains)}"
+            if not re.search(r"[\u4e00-\u9fff]", query):
+                # English/global queries: standard site: operator works accurately on Google/Bing
+                site_ops = " OR ".join(f"site:{d.replace('www.', '')}" for d in pq.include_domains)
+                params["q"] = f"{query} {site_ops}" if len(pq.include_domains) == 1 else f"{query} ({site_ops})"
+            else:
+                # Domestic engines often ignore site:; use domain name as keyword (strict filter runs in fusion.py)
+                params["q"] = f"{query} {' '.join(d.replace('www.', '') for d in pq.include_domains)}"
         if pq.start_date:
             days = (__import__("datetime").date.today() - pq.start_date).days
             if days <= 1:
@@ -281,7 +323,7 @@ class SearxngProvider(SearchProvider):
             headers={"Accept": "application/json"},
             timeout=self.timeout,
             retries=0,
-            cache_key=f"sx:v2:{query}:{params.get('language','')}:{','.join(categories)}:{params['pageno']}",
+            cache_key=f"sx:v3:{params['q']}:{params.get('language','')}:{','.join(categories)}:{params['pageno']}",
             cache_ttl=1800,
         )
         if not data:
@@ -308,6 +350,8 @@ class SearxngProvider(SearchProvider):
             log.info("searxng unresponsive engines: %s", [u[0] if isinstance(u, list) else u for u in unresp])
 
         by_engine: dict[str, list[dict]] = {}
+        is_ko = (lang or "").startswith("ko")
+        allow_news_engine = pq.intent in ("news", "finance") or "news" in (pq.verticals or []) or pq.start_date is not None
         for r in data.get("results", []):
             url = (r.get("url") or "").strip()
             if not url.startswith("http"):
@@ -318,7 +362,11 @@ class SearxngProvider(SearchProvider):
                 if m_u:
                     url = m_u.group(1)
                     r = {**r, "url": url}
-            engine = r.get("engine") or "searxng"
+            engine = (r.get("engine") or "searxng").lower()
+            if engine in _BLOCKED_SEARXNG_ENGINES and not (engine == "naver" and is_ko):
+                continue
+            if engine == "brave.news" and not allow_news_engine:
+                continue
             if len(by_engine.get(engine, [])) >= max(limit, self.page_size):
                 continue
             by_engine.setdefault(engine, []).append(r)

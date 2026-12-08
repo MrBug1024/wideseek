@@ -50,12 +50,14 @@ class SearchRequestIn(BaseModel):
     subpages: int | None = None
     subpage_target: str | list[str] | None = Field(None, alias="subpageTarget")
     contents: ContentsSpec | None = None
-    type: str | None = None  # neural | keyword | fast | auto
+    type: str | None = None  # neural | keyword | fast | auto | deep
     mode: str | None = None
     livecrawl: str | None = None
     use_autoprompt: bool | None = Field(None, alias="useAutoprompt")
     use_llm: bool | None = None
     rerank: bool = True
+    dedup_canonical: bool = Field(True, alias="dedupCanonical")
+    strict_filter: bool = Field(True, alias="strictFilter")
     language: str | None = None
     pageno: int = Field(1, alias="page")
     debug: bool = False
@@ -99,7 +101,7 @@ class SearchRequestIn(BaseModel):
                 raw_target = self.contents.subpage_target
         target_str = " ".join(raw_target) if isinstance(raw_target, list) else raw_target
         mode = (self.mode or self.type or "auto").lower()
-        if mode not in ("neural", "keyword", "fast", "auto"):
+        if mode not in ("neural", "keyword", "fast", "auto", "deep"):
             mode = "auto"
         return SearchRequest(
             query=self.query,
@@ -120,6 +122,8 @@ class SearchRequestIn(BaseModel):
             livecrawl=self.livecrawl or (self.contents.livecrawl if self.contents else None),
             mode=mode,
             rerank=self.rerank,
+            dedup_canonical=self.dedup_canonical,
+            strict_filter=self.strict_filter,
             use_llm=self.use_llm if self.use_llm is not None else self.use_autoprompt,
             language=self.language,
             pageno=self.pageno,
@@ -138,7 +142,23 @@ class SearchResponseOut(BaseModel):
     timings: dict = Field(default_factory=dict)
     providers_used: list[str] = Field(default_factory=list, alias="providersUsed")
     total_candidates: int = Field(0, alias="totalCandidates")
+    deduped_count: int = Field(0, alias="dedupedCount")
+    filtered_noise_count: int = Field(0, alias="filteredNoiseCount")
+    deep_trace: list[dict] = Field(default_factory=list, alias="deepTrace")
     cached: bool = False
+
+
+class VisualSearchRequestIn(BaseModel):
+    """Photo / Visual Deep Search request (accepts base64 data URL or remote image URL)."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+    image_base64: str | None = Field(None, alias="imageBase64")
+    image_url: str | None = Field(None, alias="imageUrl")
+    query: str | None = None
+    num_results: int = Field(10, alias="numResults")
+    deep: bool = True
+    include_text: bool = Field(False, alias="includeText")
+    model: str | None = None
 
 
 class FindSimilarRequestIn(BaseModel):
@@ -195,7 +215,8 @@ class AnswerRequestIn(BaseModel):
 class AgentMessageIn(BaseModel):
     model_config = ConfigDict(extra="ignore")
     role: str
-    content: str
+    content: str = ""
+    images: list[str] | None = None
     sources: list[dict[str, Any]] | None = None
 
 

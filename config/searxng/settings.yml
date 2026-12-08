@@ -42,15 +42,13 @@ engines:
     disabled: true          # web endpoint 429-throttled; brave.news & brave.videos work cleanly
   - name: brave.news
     disabled: false
-    categories: [general, news]
+    categories: [news]      # strictly news-only so general searches don't get flooded by news feeds
     timeout: 5.0
   - name: brave.videos
     disabled: false
     timeout: 5.0
   - name: naver
-    disabled: false
-    categories: [general]
-    timeout: 5.0
+    disabled: true          # Korean-heavy portal creates irrelevant noise on zh/en queries
   - name: 360search
     disabled: false
     timeout: 5.0
@@ -70,6 +68,28 @@ engines:
   - name: wikicommons.images
     disabled: false
     timeout: 5.0
+
+  # ---------------- disabled noisy IT/Linux-only wikis ----------------
+  - name: gentoo
+    disabled: true
+  - name: arch linux wiki
+    disabled: true
+  - name: mankier
+    disabled: true
+  - name: askubuntu
+    disabled: true
+  - name: superuser
+    disabled: true
+  - name: chefkoch
+    disabled: true
+  - name: piratebay
+    disabled: true
+  - name: kickass
+    disabled: true
+  - name: solidtorrents
+    disabled: true
+  - name: bt4g
+    disabled: true
 
   # ---------------- free academic / dev verticals ----------------
   - name: arxiv

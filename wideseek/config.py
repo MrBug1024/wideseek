@@ -99,6 +99,10 @@ class Settings(BaseSettings):
     llm_temperature: float = 0.2
     llm_enable_thinking: bool = False
     llm_query_understanding: bool = True
+    # Query faithfulness guard: how many UNANCHORED queries the Agent may run per turn.
+    # 0 (default) = hard guarantee that every query sent to a search engine targets the user's
+    # own question. Raise it only if you want the planner to explore adjacent concepts.
+    query_guard_allow_exploration: int = 0
     llm_rerank: bool = True
     answer_with_citations: bool = True
     answer_max_context_docs: int = 8

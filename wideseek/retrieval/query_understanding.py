@@ -116,7 +116,10 @@ _RULES: list[tuple[str, str, re.Pattern]] = [
         "company",
         re.compile(
             r"公司简介|企业信息|工商信息|工商查询|企查查|天眼查|爱企查|注册资本|股权结构|融资|估值|官网|"
-            r"\b(company profile|funding|startup|homepage|crunchbase)\b",
+            r"法人|法定代表人|法人代表|实控人|实际控制人|受益所有人|董监高|主要人员|高管|董事长|总经理|监事|"
+            r"股东|实缴资本|注册资金|统一社会信用代码|成立日期|营业执照|经营范围|对外投资|分公司|子公司|"
+            r"行政处罚|经营异常|被执行人|参保人数|企业年报|股权穿透|上市|股票代码|"
+            r"\b(company profile|funding|startup|homepage|crunchbase|legal representative|shareholder)\b",
             re.I,
         ),
     ),
@@ -287,7 +290,52 @@ class QueryUnderstanding:
         kw = " ".join(extract_keywords(pq.search_query, 6))
         if kw and kw != pq.search_query.lower():
             pq.neural_queries.append(kw)
+        pq.core_entities = self._extract_heuristic_entities(pq.search_query)
         return pq
+
+    @staticmethod
+    def _extract_heuristic_entities(query: str) -> list[str]:
+        """Fast deterministic extraction of distinctive entities (quoted phrases, Chinese corporate
+        brand trade names, model/product IDs, CamelCase / acronym identifiers) for fast-mode gating."""
+        from .quality import _GENERIC_LOW_IDF, extract_zh_company_info
+
+        entities: list[str] = []
+        seen: set[str] = set()
+
+        def _add(val: str) -> None:
+            v = val.strip(" '\"“”‘’《》「」")
+            low = v.lower()
+            if len(v) >= 2 and low not in _GENERIC_LOW_IDF and low not in seen:
+                seen.add(low)
+                entities.append(v)
+
+        # 1. Explicit quoted phrases or book/title brackets
+        for m in re.finditer(r'["“《「]([^"”》」]{2,40})["”》」]', query):
+            _add(m.group(1))
+
+        # 2. Chinese corporate trade names (字号), e.g. 贵阳优创办公商业管理有限公司 -> 优创
+        for comp in extract_zh_company_info(query):
+            _add(comp["brand"])
+
+        # 3. Standalone distinctive 2-4 char CJK tokens separated by whitespace (e.g. "白巧 贵阳优创")
+        from .quality import _is_cjk_anchor_token
+
+        for part in re.split(r"[\s,，。？！\"“”]+", query):
+            if re.fullmatch(r"[\u4e00-\u9fff]{2,4}", part) and _is_cjk_anchor_token(part):
+                _add(part)
+
+        # 4. Distinctive Latin/alphanumeric technical identifiers (e.g. vLLM, SGLang, SU7, PEP 703, DeepSeek-R1)
+        _generic_en = {
+            "how", "what", "why", "when", "where", "who", "which", "the", "and", "for", "with", "from",
+            "best", "latest", "new", "news", "paper", "github", "docs", "api", "tutorial", "guide",
+            "review", "photo", "image", "video", "install", "error", "fix", "python", "vs", "free",
+        }
+        for m in re.finditer(r"\b(?:[A-Z][A-Za-z0-9]*(?:[-_.][A-Za-z0-9]+)+|[a-z]*[A-Z][A-Za-z0-9]*|[A-Za-z]+\d+(?:\.\d+)*)\b", query):
+            tok = m.group(0)
+            if len(tok) >= 2 and tok.lower() not in _generic_en:
+                _add(tok)
+
+        return entities[:4]
 
     @staticmethod
     def _worth_llm(pq: ParsedQuery) -> bool:
@@ -309,8 +357,10 @@ Query: {pq.original}
 Important rules:
 1. "search_query": 2-6 compact keywords in the query's language. Drop conversational filler ("请找到/曾经在/后面离职去了/帮我找").
    - When searching for a PERSON (e.g. LinkedIn, bio, photo), lead with the PERSON'S NAME and short company/brand name (drop verbose legal suffixes like "有限责任公司"/"股份有限公司" so business registries like 企查查 don't hijack the results!).
-2. "core_entities": 1-3 primary target entity names that MUST match relevant results (e.g. ["杨大琼"], ["罗磊", "人和致远"], ["vLLM"]).
-3. "expansions": 2-3 alternative concise search queries (include an English or Pinyin+English query if useful, e.g. for LinkedIn/tech/papers).
+2. "core_entities": 1-3 primary distinctive entity names that MUST appear in relevant results (e.g. ["杨大琼"], ["优创", "白巧"], ["罗磊", "人和致远"], ["vLLM"]). Never put generic city names ("贵阳") or suffixes ("有限公司") alone as core_entities.
+3. "expansions": 1-2 alternative concise search queries that ALWAYS preserve the core target entity.
+   - CRITICAL: NEVER translate domestic Chinese local SME/company names or domestic Chinese person names into English/Pinyin (e.g. NEVER invent "Guiyang Youchuang Office Commercial Management Co Ltd") unless the user explicitly asks for LinkedIn/overseas/academic info!
+   - NEVER generate vague partial fragments that drop the target entity (like "贵阳 创办").
 4. "category": one of {CATEGORIES}. Do NOT pick "company" if the user is looking for a PERSON's profile/LinkedIn ("people") or a PERSON's photo ("image")!
 5. "intent": one of web|academic|code|news|company|social|people|jobs|finance|legal|medical|images.
 6. "language": ISO code (zh/en/...).
@@ -331,12 +381,32 @@ Important rules:
             return
         if not data:
             return
+
+        # Query faithfulness guard: the rewriter may compress the query, but it must never
+        # re-target it at a different subject (that is how "search A" turns into "search B/C").
+        from .intent_guard import build_intent, guard_query, query_faithfulness
+
+        intent = build_intent(pq.original)
+
         if data.get("search_query") and len(str(data["search_query"])) >= 2:
-            pq.search_query = str(data["search_query"]).strip()
+            cand = str(data["search_query"]).strip()
+            run_q, _verdict = guard_query(cand, intent)
+            pq.search_query = run_q if run_q else pq.search_query
         ents = [str(x).strip() for x in (data.get("core_entities") or []) if str(x).strip()]
         if ents:
-            pq.core_entities = ents[:4]
-        exps = [str(x).strip() for x in (data.get("expansions") or []) if str(x).strip()]
+            # Keep only entities that actually occur in the user's question (never invented ones).
+            kept_ents = [e for e in ents if query_faithfulness(e, intent).ok or e.lower() in (pq.original or "").lower()]
+            if kept_ents:
+                pq.core_entities = kept_ents[:4]
+        exps: list[str] = []
+        for raw_exp in data.get("expansions") or []:
+            cand = str(raw_exp).strip()
+            if len(cand) < 2:
+                continue
+            # Variants are sanitized, so an invented entity can never reach a provider.
+            run_q, _verdict = guard_query(cand, intent)
+            if run_q and run_q != pq.search_query:
+                exps.append(run_q)
         pq.neural_queries = list(dict.fromkeys([pq.search_query] + exps))[:4]
         llm_cat = normalize_category(data.get("category"))
         if llm_cat and llm_cat != "general" and llm_cat in CATEGORIES and not pq.category:

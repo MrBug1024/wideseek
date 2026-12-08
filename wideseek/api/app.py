@@ -27,6 +27,7 @@ from .schemas import (
     IndexTaskOut,
     SearchRequestIn,
     SearchResponseOut,
+    VisualSearchRequestIn,
 )
 
 log = logging.getLogger("wideseek.api")
@@ -119,6 +120,31 @@ def create_app() -> FastAPI:
             raise HTTPException(500, f"search failed: {e}") from e
         out = SearchResponseOut.model_validate({**resp.__dict__, "cached": resp.cached})
         return JSONResponse(content=json.loads(out.model_dump_json(by_alias=True)))
+
+    @app.post("/search/image")
+    @app.post("/v1/search/image", include_in_schema=False)
+    async def visual_search(body: VisualSearchRequestIn, _key=Depends(require_scope("search"))):
+        from ..retrieval.visual_search import visual_deep_search
+
+        if not body.image_base64 and not body.image_url:
+            raise HTTPException(400, "imageBase64 or imageUrl is required")
+        try:
+            return await visual_deep_search(
+                image_base64=body.image_base64,
+                image_url=body.image_url,
+                query=body.query,
+                num_results=max(1, min(body.num_results, 25)),
+                deep=body.deep,
+                include_text=body.include_text,
+                model=body.model,
+            )
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        except RuntimeError as e:
+            raise HTTPException(412, str(e)) from e
+        except Exception as e:  # noqa: BLE001
+            log.exception("visual search failed")
+            raise HTTPException(500, f"visual search failed: {e}") from e
 
     @app.post("/findSimilar", include_in_schema=False)
     @app.post("/v1/findSimilar", include_in_schema=False)
@@ -722,6 +748,16 @@ def create_app() -> FastAPI:
         @app.get("/", response_class=HTMLResponse, include_in_schema=False)
         async def index_page():
             return HTMLResponse((web_dir / "index.html").read_text(encoding="utf-8"))
+
+        @app.get("/favicon.ico", include_in_schema=False)
+        async def favicon():
+            svg = (
+                '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28">'
+                '<rect width="28" height="28" rx="7" fill="#1F40ED"/>'
+                '<circle cx="14" cy="14" r="6" fill="none" stroke="#fff" stroke-width="2"/>'
+                '<circle cx="14" cy="14" r="2" fill="#fff"/></svg>'
+            )
+            return Response(content=svg, media_type="image/svg+xml")
 
     return app
 

@@ -67,7 +67,14 @@ CORP_DIRECTORY_DOMAINS = {
 _CORP_URL_RE = re.compile(r"(1688\.com/xinyong/|/company_annual_|/owner_resume\?|/firm_[a-z0-9]+|企业黄页|企业工商信用信息)", re.I)
 
 _CORP_REGISTRY_INTENT_RE = re.compile(
-    r"(工商|企查查|天眼查|爱企查|启信宝|水滴信用|注册资本|股权|股东|信用代码|企业年报|法律诉讼|企业风险|经营范围|企业信息|公司简介)",
+    r"(工商|企查查|天眼查|爱企查|启信宝|水滴信用|注册资本|股权|股东|信用代码|企业年报|法律诉讼|企业风险|经营范围|企业信息|公司简介)"
+    # Corporate roles: the ONLY sources that answer "法人是谁" are the registry sites, so they must
+    # not be filtered out as directory spam.
+    r"|(法人|法定代表人|法人代表|实控人|实际控制人|受益所有人|董监高|主要人员|高管|董事长|总经理|监事|董事|合伙人|创始人)"
+    # Registration / filing attributes
+    r"|(实缴资本|注册资金|统一社会信用代码|成立日期|工商登记|营业执照|注册地址|经营地址|企业类型|所属行业"
+    r"|人员规模|核准日期|对外投资|分公司|子公司|控股|参股|行政处罚|经营异常|被执行人|失信|参保人数|年报"
+    r"|股权结构|股权穿透|上市|股票代码|证券代码|法定代表人|企业信用)",
     re.I,
 )
 
@@ -83,9 +90,20 @@ def is_corp_directory_domain(url_or_dom: str) -> bool:
 
 
 def wants_corp_registry(pq: ParsedQuery) -> bool:
-    if pq.category == "company" and not any(v in pq.verticals for v in ("images", "people")):
+    if any(v in (pq.verticals or []) for v in ("images", "people")) or pq.category in ("image", "people"):
+        return False
+    if pq.category == "company":
         return True
-    return bool(_CORP_REGISTRY_INTENT_RE.search(pq.original or ""))
+    q = f"{pq.original or ''} {pq.search_query or ''}"
+    if _CORP_REGISTRY_INTENT_RE.search(q):
+        return True
+    # Searching a full Chinese legal company name (without photo/LinkedIn intent) legitimately needs
+    # primary corporate registry & annual report sources (企查查/启信宝/爱企查/红盾)
+    if re.search(r"[\u4e00-\u9fff]{4,24}(?:有限责任公司|股份有限公司|有限公司)", q) and not re.search(
+        r"(照片|头像|领英|linkedin|面试|面经|招聘)", q, re.I
+    ):
+        return True
+    return False
 
 
 def _is_dict_spam(h: SearchHit, pq: ParsedQuery) -> bool:
@@ -99,12 +117,23 @@ def _is_dict_spam(h: SearchHit, pq: ParsedQuery) -> bool:
     return False
 
 
-def fuse(lists: dict[str, list[SearchHit]], pq: ParsedQuery, limit: int) -> list[SearchHit]:
-    """Weighted Reciprocal Rank Fusion with enterprise-directory demotion, decoy filtering & domain diversity."""
+def fuse_with_stats(
+    lists: dict[str, list[SearchHit]],
+    pq: ParsedQuery,
+    limit: int,
+    *,
+    dedup_canonical: bool = True,
+    strict_filter: bool = True,
+) -> tuple[list[SearchHit], dict[str, int]]:
+    """Weighted Reciprocal Rank Fusion + authority/originality calibration +
+    canonical content deduplication + strict noise gating + domain diversity."""
+    from .quality import authority_profile, deduplicate_canonical, filter_irrelevant_hits
+
     s = get_settings()
     k = s.rrf_k
     by_url: dict[str, SearchHit] = {}
     scores: dict[str, float] = defaultdict(float)
+    raw_url_dups = 0
     for provider_name, hits in lists.items():
         base = provider_name.split("@")[0]
         w = float(s.source_weights.get(provider_name, s.source_weights.get(base, 0.8)))
@@ -114,6 +143,7 @@ def fuse(lists: dict[str, list[SearchHit]], pq: ParsedQuery, limit: int) -> list
             u = h.norm_url
             if u in by_url:
                 by_url[u].merge(h)
+                raw_url_dups += 1
             else:
                 by_url[u] = h
                 h.sources = []
@@ -128,6 +158,23 @@ def fuse(lists: dict[str, list[SearchHit]], pq: ParsedQuery, limit: int) -> list
     for h in merged:
         h.fused_score = scores[h.norm_url] + s.multi_source_boost * (len(h.sources) - 1)
         h.fused_score += _popularity_bonus(h)
+        prof = authority_profile(h, pq)
+        h.extra["authority_tier"] = prof.tier
+        h.extra["authority_label"] = prof.label
+        h.extra["authority_score"] = round(prof.score, 3)
+
+        # Authority & originality calibration: reward official/primary sources, demote syndicated reposts
+        if prof.is_official_entity:
+            h.fused_score += 0.045
+        elif prof.tier == "primary":
+            h.fused_score += 0.022
+        elif prof.tier == "authoritative":
+            h.fused_score += 0.012
+        elif prof.tier == "aggregator":
+            h.fused_score *= 0.72
+        if prof.is_redirect_wrapper:
+            h.fused_score *= 0.75
+
         if pq.category and pq.category != "general" and h.category == pq.category:
             h.fused_score += 0.035
         if want_images and (h.media or {}).get("images"):
@@ -143,7 +190,22 @@ def fuse(lists: dict[str, list[SearchHit]], pq: ParsedQuery, limit: int) -> list
             h.fused_score *= 0.25
 
     merged.sort(key=lambda h: -h.fused_score)
+    pre_filter = len(merged)
     merged = apply_filters(merged, pq)
+    filtered_domain_spam = pre_filter - len(merged)
+
+    # Strict relevance precision gate (runs even in fast mode — drops completely unrelated noise!)
+    filtered_irrelevant = 0
+    if strict_filter and len(pq.search_query.strip()) >= 2:
+        cleaned, dropped_rel = filter_irrelevant_hits(merged, pq, strict=True)
+        # Keep cleaned even if smaller than limit (precision > padding with garbage!)
+        merged = cleaned
+        filtered_irrelevant = dropped_rel
+
+    # Content-level canonical deduplication: collapse syndicated reposts to the single best original source
+    deduped_content = 0
+    if dedup_canonical and len(merged) >= 2:
+        merged, deduped_content = deduplicate_canonical(merged, pq)
 
     # Diversity & enterprise-directory capping (unless explicit domain filter is active)
     if not pq.include_domains:
@@ -177,7 +239,32 @@ def fuse(lists: dict[str, list[SearchHit]], pq: ParsedQuery, limit: int) -> list
 
     for i, h in enumerate(merged):
         h.rank = i
-    return merged[:limit]
+    stats = {
+        "raw_url_dups": raw_url_dups,
+        "content_dups": deduped_content,
+        "deduped_count": raw_url_dups + deduped_content,
+        "filtered_noise_count": filtered_domain_spam + filtered_irrelevant,
+    }
+    return merged[:limit], stats
+
+
+def fuse(
+    lists: dict[str, list[SearchHit]],
+    pq: ParsedQuery,
+    limit: int,
+    *,
+    dedup_canonical: bool = True,
+    strict_filter: bool = True,
+) -> list[SearchHit]:
+    """Weighted Reciprocal Rank Fusion with canonical deduplication, noise gating & domain diversity."""
+    hits, _ = fuse_with_stats(
+        lists,
+        pq,
+        limit,
+        dedup_canonical=dedup_canonical,
+        strict_filter=strict_filter,
+    )
+    return hits
 
 
 def _popularity_bonus(h: SearchHit) -> float:

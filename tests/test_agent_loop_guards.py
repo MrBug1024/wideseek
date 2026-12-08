@@ -46,8 +46,10 @@ async def test_agent_suppresses_duplicate_calls_and_forces_answer_on_stall(monke
     monkeypatch.setattr(Orchestrator, "search", fake_search)
 
     res = await SearchAgent().run_once([{"role": "user", "content": "马赛克黑客是谁"}])
-    # The identical query is executed exactly once across the whole turn
-    assert searched == ["马赛克 黑客 动漫 角色"]
+    # The identical query is executed exactly once across the whole turn. The query faithfulness
+    # guard also strips the planner's invented genre words ("动漫 角色"), which the user never
+    # mentioned, so only the user's actual topic reaches a search engine.
+    assert searched == ["马赛克 黑客"]
     # Step 2 was fully redundant -> step 3 forces a final answer instead of looping to MAX_STEPS
     assert tool_choices == ["auto", "auto", "none"]
     assert "未找到确切信息" in res["answer"]

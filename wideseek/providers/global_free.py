@@ -89,18 +89,33 @@ class SeznamProvider(SearchProvider):
                 log.debug("seznam search failed for %r: %s", q, e)
                 return []
 
+        from ..retrieval.quality import extract_query_anchors
+
+        spec = extract_query_anchors(pq)
+        czech_re = re.compile(r"(\.cz(?:/|$)|^cz\.|\b(?:o nás|kontakt|úvod|stroje|společnost)\b)", re.I)
         hits: list[SearchHit] = []
         n = max(len(items), 1)
         for i, it in enumerate(items[:limit]):
+            title = it["title"]
+            url = it["url"]
+            snip = it.get("snippet") or ""
+            # Reject Czech/Slovak spam pages leaking from Seznam on non-Czech queries
+            if czech_re.search(f"{url} {title}"):
+                continue
+            # Require at least one distinctive non-generic anchor match (blocks Co./Ltd. spam)
+            if spec.distinctive_terms:
+                blob = f"{title} {snip} {url}".lower()
+                if not any(d in blob for d in spec.distinctive_terms):
+                    continue
             hits.append(
                 SearchHit(
-                    url=it["url"],
-                    title=it["title"],
-                    snippet=it.get("snippet") or "",
+                    url=url,
+                    title=title,
+                    snippet=snip,
                     source="seznam",
                     score=1.0 - i / (n + 1),
-                    rank=i,
-                    category=guess_category(it["url"], it["title"], it.get("snippet") or ""),
+                    rank=len(hits),
+                    category=guess_category(url, title, snip),
                     lang="en",
                 )
             )

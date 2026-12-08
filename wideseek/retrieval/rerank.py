@@ -91,6 +91,20 @@ def lexical_score(query: str, h: SearchHit, pq: ParsedQuery | None = None) -> fl
         if (h.media or {}).get("images"):
             score += 0.12
 
+    # Authority & originality calibration: official/primary origins outrank repost aggregators
+    from .quality import authority_profile
+
+    prof = authority_profile(h, pq)
+    h.extra.setdefault("authority_tier", prof.tier)
+    h.extra.setdefault("authority_label", prof.label)
+    h.extra.setdefault("authority_score", round(prof.score, 3))
+    if prof.is_official_entity:
+        score += 0.10
+    elif prof.tier == "primary":
+        score += 0.05
+    elif prof.tier == "aggregator":
+        score *= 0.82
+
     return float(min(1.0, max(0.0, score)))
 
 
@@ -155,21 +169,25 @@ async def rerank(
         if s.remote_reranker_configured
         else None
     )
+    max_fused = max((h.fused_score for h in head), default=0.0) or 1.0
     if api_scores is not None:
         for h, api_sc, lex_sc in zip(head, api_scores, lex_scores):
             norm_api = api_sc if 0.0 <= api_sc <= 1.0 else float(1.0 / (1.0 + pow(2.718281828, -api_sc / 2.0)))
+            fused_norm = min(1.0, h.fused_score / max_fused) if h.fused_score > 0 else 0.0
             h.rerank_score = 0.8 * norm_api + 0.2 * lex_sc
-            h.final_score = 0.75 * h.rerank_score + 0.25 * min(1.0, h.fused_score)
+            h.final_score = round(min(1.0, 0.75 * h.rerank_score + 0.25 * fused_norm), 4)
         head.sort(key=lambda h: -h.final_score)
     else:
         for h, lex_sc in zip(head, lex_scores):
-            h.rerank_score = lex_sc
-            h.final_score = 0.55 * lex_sc + 0.45 * min(1.0, h.fused_score)
+            fused_norm = min(1.0, h.fused_score / max_fused) if h.fused_score > 0 else 0.0
+            h.rerank_score = round(lex_sc, 4)
+            h.final_score = round(min(1.0, 0.68 * lex_sc + 0.32 * fused_norm), 4)
         head.sort(key=lambda h: -h.final_score)
 
-        # 3. Remote LLM graded relevance reranking (fast with enable_thinking=False)
+        # 3. Remote LLM graded relevance reranking (fast & compact, top 12 candidates)
         if llm and s.llm_configured and s.llm_rerank and len(head) >= 2:
-            head = await llm_rerank(pq.original if pq else clean_q, head, pq=pq)
+            head[:12] = await llm_rerank(pq.original if pq else clean_q, head[:12], pq=pq)
+            head.sort(key=lambda h: -h.final_score)
 
     for h in tail:
         h.final_score = min(1.0, h.fused_score * 0.5)
@@ -182,32 +200,37 @@ async def rerank(
 async def llm_rerank(query: str, hits: list[SearchHit], *, pq: ParsedQuery | None = None) -> list[SearchHit]:
     """Graded 0-3 listwise remote LLM re-ranking (distinguishes genuine hits from irrelevant noise)."""
     from ..llm.client import LLMClient
+    from ..utils import url_domain
 
     n = len(hits)
     lines = []
     for i, h in enumerate(hits):
-        img_tag = f" [images:{len((h.media or {}).get('images') or [])}]" if (h.media or {}).get("images") else ""
-        snip = (h.snippet or (h.text or ""))[:220]
-        lines.append(f"[{i}] {h.title[:110]}{img_tag}\n    URL: {h.url[:100]}\n    {snip}")
+        tags = []
+        if h.extra.get("authority_label"):
+            tags.append(str(h.extra["authority_label"]))
+        if h.extra.get("duplicate_count"):
+            tags.append(f"+{h.extra['duplicate_count']}reposts")
+        if (h.media or {}).get("images"):
+            tags.append(f"img:{len(h.media['images'])}")
+        tag_str = f" [{' '.join(tags)}]" if tags else ""
+        snip = (h.snippet or (h.text or ""))[:135].replace("\n", " ")
+        lines.append(f"[{i}] {h.title[:82]}{tag_str} | {url_domain(h.url)} | {snip}")
     items = "\n".join(lines)
-    ent_note = f"Target entities: {', '.join(pq.core_entities)}\n" if (pq and pq.core_entities) else ""
+    ent_note = f"Entities: {', '.join(pq.core_entities)}\n" if (pq and pq.core_entities) else ""
     prompt = (
-        "Grade each web search result on a 0-3 relevance scale for the user query, ordered best-to-worst.\n"
-        "Grading rubric:\n"
-        "  3 = directly answers the query (exact target person/topic/photo/official docs/paper)\n"
-        "  2 = clearly relevant and helpful\n"
-        "  1 = only tangentially related (e.g. only mentions background company, wrong person with similar name, generic homepage/login)\n"
-        "  0 = irrelevant noise (dictionary definitions, unrelated people/companies, generic enterprise-credit directories like 企查查/水滴信用/爱企查/启信宝/1688企业信用 when NOT explicitly asking for corporate filings)\n"
-        "Strict rule: NEVER grade enterprise business-directory/credit pages (水滴信用/企查查/爱企查/启信宝/1688企业信用) as 2 or 3 when the user is looking for LinkedIn, a personal photo, news, or an individual's non-corporate profile!\n"
-        'Return strict JSON only: {"grades": [{"i": index, "s": 0|1|2|3}, ...]}.\n\n'
-        f"Query: {query}\n{ent_note}\nResults:\n{items}"
+        "Grade each result 0-3 for an AI Agent search engine (best-to-worst). "
+        "3=direct authoritative/official answer; 2=relevant & helpful; 1=tangential/shallow; "
+        "0=irrelevant noise, wrong entity, dictionary spam, or enterprise-credit directories (企查查/水滴信用/爱企查/启信宝) unless asking for corporate filings. "
+        "Prefer official/primary sources over repost portals.\n"
+        'Return compact JSON only: {"grades":[{"i":0,"s":3},...]}\n'
+        f"Query: {query}\n{ent_note}{items}"
     )
     try:
         data = await LLMClient.get().chat_json(
-            [{"role": "system", "content": "Output strict JSON only."}, {"role": "user", "content": prompt}],
+            [{"role": "system", "content": "Output strict compact JSON only."}, {"role": "user", "content": prompt}],
             temperature=0.0,
-            timeout=10.0,
-            max_tokens=320,
+            timeout=14.0,
+            max_tokens=220,
             enable_thinking=False,
         )
     except Exception as e:  # noqa: BLE001

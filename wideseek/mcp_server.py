@@ -52,9 +52,30 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "start_published_date": {"type": "string", "description": "Optional ISO date YYYY-MM-DD"},
                 "include_text": {"type": "boolean", "default": False, "description": "Include extracted full text for top hits"},
                 "subpages": {"type": "integer", "default": 0, "minimum": 0, "maximum": 5, "description": "Optional child subpages to crawl per result"},
-                "mode": {"type": "string", "enum": ["auto", "fast", "neural", "keyword"], "default": "auto"},
+                "mode": {"type": "string", "enum": ["auto", "fast", "deep", "neural", "keyword"], "default": "auto", "description": "auto=precision reranked; fast=instant filtered+deduped; deep=multi-hop deep citation & follow-up search"},
+                "dedup_canonical": {"type": "boolean", "default": True, "description": "Collapse syndicated reposts to keep only the single most authoritative/original source"},
+                "strict_filter": {"type": "boolean", "default": True, "description": "Strictly filter out irrelevant noise before returning results to the Agent"},
             },
             "required": ["query"],
+        },
+    },
+    {
+        "name": "wideseek_visual_search",
+        "description": (
+            "Photo / Visual Deep Search for AI Agents: given an image URL or base64 photo, extracts EXIF/GPS/XMP/PNG "
+            "metadata, runs multimodal visual forensics (OCR text, watermarks, logos, landmarks, products, entities), "
+            "and executes multi-angle deep canonical web search to uncover all related information."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "image_url": {"type": "string", "description": "Public http/https URL of the image"},
+                "image_base64": {"type": "string", "description": "Base64 or data:image/... URL of the image"},
+                "query": {"type": "string", "description": "Optional specific question or focus about the image"},
+                "num_results": {"type": "integer", "default": 8, "minimum": 1, "maximum": 20},
+                "deep": {"type": "boolean", "default": True, "description": "Enable deep enrichment across discovered leads"},
+                "include_text": {"type": "boolean", "default": False},
+            },
         },
     },
     {
@@ -250,15 +271,33 @@ class MCPDispatcher:
                 include_text=bool(args.get("include_text", False)),
                 subpages=int(args.get("subpages") or 0),
                 mode=str(args.get("mode") or "auto"),
+                dedup_canonical=bool(args.get("dedup_canonical", True)),
+                strict_filter=bool(args.get("strict_filter", True)),
             )
             resp = await orch.search(req)
             return {
                 "query": resp.query,
                 "resolved_query": resp.resolved_query,
+                "search_type": resp.search_type,
                 "providers_used": resp.providers_used,
+                "total_candidates": resp.total_candidates,
+                "deduped_count": resp.deduped_count,
+                "filtered_noise_count": resp.filtered_noise_count,
+                "deep_trace": resp.deep_trace,
                 "latency_ms": resp.latency_ms,
                 "results": resp.results,
             }
+        if name == "wideseek_visual_search":
+            from .retrieval.visual_search import visual_deep_search
+
+            return await visual_deep_search(
+                image_base64=args.get("image_base64"),
+                image_url=args.get("image_url"),
+                query=args.get("query"),
+                num_results=int(args.get("num_results") or 8),
+                deep=bool(args.get("deep", True)),
+                include_text=bool(args.get("include_text", False)),
+            )
         if name == "wideseek_read_webpage":
             return await orch.drilldown(
                 str(args["url"]),
@@ -325,6 +364,7 @@ class MCPDispatcher:
             headers["Authorization"] = f"Bearer {self.api_key}"
         endpoint_map = {
             "wideseek_search": ("/search", args),
+            "wideseek_visual_search": ("/search/image", args),
             "wideseek_read_webpage": (
                 "/drilldown",
                 {

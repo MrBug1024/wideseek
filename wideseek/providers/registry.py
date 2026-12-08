@@ -24,6 +24,48 @@ from .tech import CsdnProvider, GoogleNewsProvider, StackExchangeProvider
 from .toutiao import ToutiaoProvider
 from .wikipedia import WikipediaProvider
 
+_NEWS_SIGNAL_RE = re.compile(
+    r"(最新|新闻|头条|资讯|发布|上市|财报|融资|评测|实测|宣布|事件|动态|热点|今日|今天|本周|刚刚|昨天|曝光|回应|"
+    r"\b(news|latest|breaking|announced|announce|release|released|launch|launched|update|today|yesterday|this week|2025|2026)\b)",
+    re.I,
+)
+_AI_ML_SIGNAL_RE = re.compile(
+    r"(大模型|语言模型|多模态|模型权重|微调|量化|数据集|推理引擎|推理框架|向量|嵌入|扩散模型|"
+    r"\b(llm|model|models|weights|checkpoint|transformer|diffusion|lora|gguf|vllm|sglang|qwen|llama|deepseek|"
+    r"mistral|gemma|huggingface|hf|embedding|rerank|dataset|benchmark|bert|clip|whisper|pytorch)\b)",
+    re.I,
+)
+_ZH_DEBUG_TUTORIAL_RE = re.compile(r"(报错|异常|错误|解决|教程|入门|配置|安装|怎么用|使用方法|踩坑|实战|示例)")
+_NON_WIKI_QUERY_RE = re.compile(
+    r"(报错|异常|怎么解决|如何安装|配置|招聘|求职|薪资|价格|多少钱|照片|头像|最新消息|评测|"
+    r"有限公司|有限责任公司|股份有限公司|工商|企查查|天眼查|爱企查|法定代表人|注册资本|统一社会信用代码|"
+    r"\b(error|exception|traceback|install|fix|debug|hiring|job|salary|price|photo|tutorial|vs|co\.?\s*ltd)\b|https?://)",
+    re.I,
+)
+_PINYIN_CN_CORP_RE = re.compile(
+    r"\b(?:co\.?\s*ltd|limited)\b.*\b(?:guiyang|guizhou|beijing|shanghai|shenzhen|guangzhou|hangzhou|chengdu|chongqing)\b|"
+    r"\b(?:guiyang|guizhou|beijing|shanghai|shenzhen|guangzhou|hangzhou|chengdu|chongqing)\b.*\b(?:co\.?\s*ltd|commercial management|office commercial)\b",
+    re.I,
+)
+
+# Domain-to-provider map for fast scoped routing when include_domains is set
+_DOMAIN_PROVIDER_MAP: list[tuple[str, str]] = [
+    ("github.com", "github"),
+    ("arxiv.org", "arxiv"),
+    ("semanticscholar.org", "semantic_scholar"),
+    ("openalex.org", "openalex"),
+    ("huggingface.co", "huggingface"),
+    ("pubmed.ncbi.nlm.nih.gov", "pubmed"),
+    ("ncbi.nlm.nih.gov", "pubmed"),
+    ("stackoverflow.com", "stackoverflow"),
+    ("stackexchange.com", "stackoverflow"),
+    ("wikipedia.org", "wikipedia"),
+    ("csdn.net", "csdn"),
+    ("v2ex.com", "v2ex"),
+    ("news.ycombinator.com", "hackernews"),
+    ("commons.wikimedia.org", "wikimedia_images"),
+]
+
 
 class Registry:
     _inst: Registry | None = None
@@ -94,48 +136,108 @@ class Registry:
         return out
 
     def for_query(self, pq: ParsedQuery) -> list[SearchProvider]:
-        """Broad unrestricted global + domestic multi-source routing."""
+        """Smart intent-driven multi-source routing: broad coverage across RELEVANT sources,
+        zero blind shotgunning of unrelated verticals."""
         s = get_settings()
         out: list[SearchProvider] = []
-        has_cjk = bool(re.search(r"[\u4e00-\u9fff]", pq.search_query))
+        q_full = f"{pq.original or ''} {pq.search_query or ''}"
+        has_cjk = bool(re.search(r"[\u4e00-\u9fff]", pq.search_query or ""))
 
-        # Always-on broad web + global/domestic index + news + local neural index
-        always = {"searxng", "neural", "google_news"}
+        # 1. Domain-scoped fast path: only dispatch providers that can serve the requested domains
+        if pq.include_domains:
+            wanted = {"searxng", "neural"}
+            doms = [d.lower().lstrip("www.") for d in pq.include_domains]
+            matched_direct = False
+            for d in doms:
+                for suffix, pname in _DOMAIN_PROVIDER_MAP:
+                    if d == suffix or d.endswith("." + suffix):
+                        wanted.add(pname)
+                        matched_direct = True
+            # Include toutiao only for CJK queries on non-English-only specialty domains
+            if has_cjk and not matched_direct:
+                wanted.add("toutiao")
+            for name in s.providers:
+                if name in wanted:
+                    p = self._build(name)
+                    if p:
+                        out.append(p)
+            return out
+
+        # 2. Smart open-web backbone (never blindly hit unrelated regional/news engines)
+        wanted: set[str] = {"searxng", "neural"}
+        is_pure_specialty = pq.intent in ("academic", "medical", "dataset") or pq.category in (
+            "research paper",
+            "medical",
+            "dataset",
+        )
         if has_cjk:
-            always.add("toutiao")
+            # Domestic Chinese web index for CJK queries (skip on pure academic/medical/dataset/official-docs)
+            if not is_pure_specialty and pq.category != "documentation":
+                wanted.add("toutiao")
         else:
-            always.add("seznam")
+            # Global English web complement (skip on pure academic/medical/image-only or transliterated Chinese SME names)
+            if not is_pure_specialty and pq.category != "image" and not _PINYIN_CN_CORP_RE.search(q_full):
+                wanted.add("seznam")
 
-        vertical_map = {
-            "academic": ["arxiv", "semantic_scholar", "openalex"],
-            "code": ["github", "stackoverflow", "csdn", "huggingface"],
-            "docs": ["csdn", "stackoverflow"],
-            "social": ["hackernews", "v2ex"],
-            "news": ["google_news"],
-            "images": ["so360_images", "wikimedia_images"],
-            "medical": ["pubmed"],
-            "dataset": ["huggingface"],
-            "encyclopedia": ["wikipedia"],
-        }
-        wanted = set(always)
-        for v in pq.verticals:
-            wanted.update(vertical_map.get(v, []))
-        if pq.category == "image":
+        # 3. Targeted news routing: ONLY when news/freshness/event signals are present
+        wants_news = (
+            pq.intent in ("news", "finance")
+            or pq.category in ("news", "finance")
+            or "news" in (pq.verticals or [])
+            or pq.start_date is not None
+            or bool(_NEWS_SIGNAL_RE.search(q_full))
+        )
+        if wants_news and pq.category not in ("research paper", "documentation", "image"):
+            wanted.add("google_news")
+
+        # 4. Intent-driven vertical expansion
+        verticals = set(pq.verticals or [])
+        if "academic" in verticals or pq.category == "research paper":
+            wanted.update({"arxiv", "semantic_scholar", "openalex"})
+
+        if "code" in verticals or pq.category == "github":
+            if pq.want_repos or pq.category == "github" or pq.intent == "code":
+                wanted.add("github")
+            wanted.add("stackoverflow")
+            if _AI_ML_SIGNAL_RE.search(q_full):
+                wanted.add("huggingface")
+            if has_cjk and _ZH_DEBUG_TUTORIAL_RE.search(q_full) and pq.category != "github":
+                wanted.add("csdn")
+
+        if "docs" in verticals or pq.category == "documentation":
+            wanted.add("stackoverflow")
+            if pq.want_repos or _AI_ML_SIGNAL_RE.search(q_full):
+                wanted.add("github")
+            if has_cjk and _ZH_DEBUG_TUTORIAL_RE.search(q_full):
+                wanted.add("csdn")
+
+        if "social" in verticals or pq.category == "social":
+            if not has_cjk or pq.intent not in ("people", "company", "jobs", "images", "legal", "government", "travel"):
+                wanted.add("hackernews")
+            if has_cjk or re.search(r"\b(v2ex|zhihu|chinese)\b", q_full, re.I):
+                wanted.add("v2ex")
+
+        if "images" in verticals or pq.category == "image":
             wanted.update({"so360_images", "wikimedia_images"})
-        elif pq.category == "dataset":
-            wanted.add("huggingface")
-        elif pq.category == "medical":
+
+        if "medical" in verticals or pq.category == "medical":
             wanted.add("pubmed")
-        elif pq.category == "encyclopedia":
+
+        if "dataset" in verticals or pq.category == "dataset":
+            wanted.update({"huggingface", "arxiv"})
+
+        if "encyclopedia" in verticals or pq.category == "encyclopedia":
             wanted.add("wikipedia")
-        elif pq.category in ("general", None) and len(pq.search_query) <= 50:
-            if pq.intent not in ("jobs", "images"):
-                wanted.add("wikipedia")
-        if not pq.want_repos and "code" in pq.verticals:
+        elif (
+            pq.category in ("general", None)
+            and pq.intent in ("web", "people", "company", "education")
+            and len(pq.search_query or "") <= 42
+            and not _NON_WIKI_QUERY_RE.search(q_full)
+        ):
+            wanted.add("wikipedia")
+
+        if not pq.want_repos and "code" in verticals and pq.category != "github":
             wanted.discard("github")
-        if "hackernews" in wanted and has_cjk:
-            if pq.intent in ("people", "company", "jobs", "images", "legal", "government", "travel"):
-                wanted.discard("hackernews")
 
         for name in s.providers:
             if name in wanted:

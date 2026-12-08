@@ -191,7 +191,8 @@ def test_registry_routes_free_global_and_domestic_providers():
 
     pq_en = ParsedQuery(original="Python 3.13 free-threaded GIL", search_query="Python 3.13 free-threaded GIL")
     names_en = {p.name for p in reg.for_query(pq_en)}
-    assert {"searxng", "seznam", "google_news", "neural"}.issubset(names_en)
+    assert {"searxng", "seznam", "neural"}.issubset(names_en)
+    assert "google_news" not in names_en  # evergreen tech query must not blindly trigger news
     assert not ({"serper", "bocha", "tavily", "brave"} & names_en)
 
     pq_zh = ParsedQuery(original="小米 SU7 Ultra 评测", search_query="小米 SU7 Ultra 评测")
@@ -209,7 +210,9 @@ def test_registry_routes_free_global_and_domestic_providers():
     assert "huggingface" in {p.name for p in reg.for_query(pq_ds)}
 
     pq_soc = ParsedQuery(original="Rust async discussion", search_query="Rust async discussion", verticals=["social"])
-    assert {"v2ex", "hackernews"}.issubset({p.name for p in reg.for_query(pq_soc)})
+    assert "hackernews" in {p.name for p in reg.for_query(pq_soc)}
+    pq_soc_zh = ParsedQuery(original="Rust 异步框架 V2EX 讨论", search_query="Rust 异步框架 讨论", verticals=["social"])
+    assert {"v2ex", "hackernews"}.issubset({p.name for p in reg.for_query(pq_soc_zh)})
 
 
 def test_spa_shell_detection_and_challenge_guard():

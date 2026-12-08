@@ -19,7 +19,8 @@ from ..keywords import tokenize_for_match
 from ..models import ParsedQuery, SearchHit, guess_category
 from ..providers.registry import Registry
 from ..utils import normalize_url, parse_date, to_iso, truncate_chars, url_domain
-from .fusion import fuse
+from .fusion import fuse_with_stats
+from .quality import deduplicate_canonical
 from .query_understanding import QueryUnderstanding
 from .rerank import make_highlights, rerank, with_highlights
 
@@ -44,8 +45,10 @@ class SearchRequest:
     subpages: int = 0
     subpage_target: str | None = None
     livecrawl: str | None = None  # never | fallback | preferred
-    mode: str = "auto"  # auto | neural | keyword | fast
+    mode: str = "auto"  # auto | deep | neural | keyword | fast
     rerank: bool = True
+    dedup_canonical: bool = True
+    strict_filter: bool = True
     use_llm: bool | None = None
     skip_qu_llm: bool = False  # True when caller (e.g. SearchAgent) already planned crisp subqueries
     language: str | None = None
@@ -72,11 +75,13 @@ class SearchRequest:
                 self.subpage_target,
                 self.mode,
                 self.rerank,
+                self.dedup_canonical,
+                self.strict_filter,
                 self.language,
                 self.pageno,
             )
         )
-        return "search:v3:" + hashlib.md5(raw.encode("utf-8")).hexdigest()
+        return "search:v5:" + hashlib.md5(raw.encode("utf-8")).hexdigest()
 
 
 @dataclass
@@ -90,6 +95,9 @@ class SearchResponse:
     timings: dict = field(default_factory=dict)
     providers_used: list[str] = field(default_factory=list)
     total_candidates: int = 0
+    deduped_count: int = 0
+    filtered_noise_count: int = 0
+    deep_trace: list[dict] = field(default_factory=list)
     cached: bool = False
 
 
@@ -123,6 +131,8 @@ class Orchestrator:
             resp = SearchResponse(**cached)
             resp.cached = True
             return resp
+        if req.mode == "deep":
+            return await self._deep_search(req, key, t0)
         timings: dict[str, int] = {}
 
         # 1. query understanding --------------------------------------------------------
@@ -138,8 +148,9 @@ class Orchestrator:
         if req.end_published_date:
             pq.end_date = parse_date(req.end_published_date) or pq.end_date
         timings["understand"] = int((time.time() - t) * 1000)
+        pq = self._enforce_faithful_queries(pq)
 
-        # 2. retrieval (parallel) --------------------------------------------------------
+        # 2. retrieval (parallel, intent-routed) ----------------------------------------
         t = time.time()
         mode = req.mode
         if mode == "neural":
@@ -181,19 +192,30 @@ class Orchestrator:
                 lists = await self._gather(providers, relaxed_pq, per_provider, req.pageno)
         timings["retrieve"] = int((time.time() - t) * 1000)
         providers_used = [n for n, rows in lists.items() if rows]
+        raw_total = sum(len(rows) for rows in lists.values())
 
-        # 3. fusion + filters --------------------------------------------------------------
+        # 3. fusion + canonical content dedup + strict noise gate -----------------------
         t = time.time()
-        candidates = fuse(lists, pq, limit=max(s.rerank_candidates, req.num_results * 2))
+        candidates, fuse_stats = fuse_with_stats(
+            lists,
+            pq,
+            limit=max(s.rerank_candidates, req.num_results * 2),
+            dedup_canonical=req.dedup_canonical,
+            strict_filter=req.strict_filter,
+        )
+        deduped_count = fuse_stats["deduped_count"]
+        filtered_noise_count = fuse_stats["filtered_noise_count"]
         explicit_domains = bool(req.include_domains or req.exclude_domains)
-        if not candidates and not explicit_domains:
-            candidates = fuse(
+        if not candidates and not explicit_domains and not req.strict_filter:
+            candidates, _ = fuse_with_stats(
                 lists,
                 ParsedQuery(original=pq.original, search_query=pq.search_query, neural_queries=pq.neural_queries),
                 limit=req.num_results * 2,
+                dedup_canonical=req.dedup_canonical,
+                strict_filter=False,
             )
         timings["fuse"] = int((time.time() - t) * 1000)
-        total_candidates = len(candidates)
+        total_candidates = max(raw_total, len(candidates))
         head = candidates[: req.num_results * 2]
 
         await self._mark_indexed(head)
@@ -219,10 +241,15 @@ class Orchestrator:
         for h in head:
             if h.text:
                 h.snippet = h.snippet or h.text[: s.highlight_max_chars]
+        # Post-enrichment canonical dedup catches identical bodies behind rewritten headlines
+        if req.dedup_canonical and need_fetch and len(head) >= 2:
+            head, body_dups = deduplicate_canonical(head, pq)
+            deduped_count += body_dups
         timings["enrich"] = int((time.time() - t) * 1000)
 
-        # 5. re-rank ------------------------------------------------------------------------
+        # 5. re-rank & strict grade-0 noise elimination ---------------------------------
         t = time.time()
+        llm_filtered = False
         if req.rerank and mode != "fast" and head:
             head = await rerank(
                 pq.search_query,
@@ -230,13 +257,22 @@ class Orchestrator:
                 llm=req.use_llm if req.use_llm is not None else True,
                 pq=pq,
             )
-            # Drop grade-0 irrelevant noise whenever we have enough genuine relevant hits
-            good_hits = [h for h in head if h.extra.get("llm_grade", 1) > 0]
-            if len(good_hits) >= min(3, req.num_results):
-                head = good_hits
-            elif good_hits:
-                zero_hits = [h for h in head if h.extra.get("llm_grade", 1) == 0]
-                head = good_hits + zero_hits[: max(0, 3 - len(good_hits))]
+            if any("llm_grade" in h.extra for h in head):
+                llm_filtered = True
+                pre_n = len(head)
+                # Strict Agent-Search precision rule: NEVER return grade-0 irrelevant noise!
+                good_hits = [h for h in head if h.extra.get("llm_grade", 1) > 0]
+                high_hits = [h for h in good_hits if h.extra.get("llm_grade", 1) >= 2]
+                if req.strict_filter and len(high_hits) >= min(4, req.num_results):
+                    head = high_hits
+                else:
+                    head = good_hits
+                filtered_noise_count += pre_n - len(head)
+            elif req.strict_filter:
+                # Timeout-proof lexical precision floor if LLM rerank was unavailable/timed out
+                pre_n = len(head)
+                head = [h for h in head if (h.rerank_score is None or h.rerank_score >= 0.22)]
+                filtered_noise_count += pre_n - len(head)
         timings["rerank"] = int((time.time() - t) * 1000)
 
         # 6. optional subpage drill-down on top hits ---------------------------------------
@@ -256,7 +292,7 @@ class Orchestrator:
         if req.highlights:
             with_highlights(pq.search_query, final_hits, req.highlight_max_chars)
         results = [self._to_dict(h, req, pq) for h in final_hits]
-        if not results:
+        if not results and not llm_filtered and not req.strict_filter:
             results = [self._to_dict(h, req, pq) for h in candidates[: req.num_results]]
         search_type = "neural" if mode == "neural" else ("keyword" if mode == "keyword" else "blend")
         resp = SearchResponse(
@@ -269,6 +305,8 @@ class Orchestrator:
             timings=timings if req.debug else {},
             providers_used=providers_used,
             total_candidates=total_candidates,
+            deduped_count=deduped_count,
+            filtered_noise_count=filtered_noise_count,
         )
         if req.debug:
             resp.resolved_query = {
@@ -278,26 +316,377 @@ class Orchestrator:
         if not req.debug and results:
             cache_set(key, {k: v for k, v in resp.__dict__.items() if k != "cached"}, s.cache_ttl_search)
 
-        # 8. background indexing (data flywheel) -------------------------------------------
-        if mode != "neural":
+        # 8. background indexing (data flywheel — only index verified high-signal hits!)
+        if mode != "neural" and final_hits:
             try:
                 from ..indexing.pipeline import IndexingPipeline
 
-                IndexingPipeline.get().enqueue_background(head[: s.enrich_top_k], source="search")
+                indexable = [
+                    h
+                    for h in final_hits[: s.enrich_top_k]
+                    if h.extra.get("llm_grade", 2) >= 2 and h.final_score >= 0.35
+                ]
+                if indexable:
+                    IndexingPipeline.get().enqueue_background(indexable, source="search")
             except Exception as e:  # noqa: BLE001
                 log.debug("background index skipped: %s", e)
         log.info(
-            "search %r mode=%s providers=%s candidates=%d %sms %s",
+            "search %r mode=%s providers=%s results=%d/%d dedup=%d noise=%d %sms %s",
             req.query,
             mode,
             providers_used,
+            len(results),
             total_candidates,
+            deduped_count,
+            filtered_noise_count,
             resp.latency_ms,
             timings,
         )
         return resp
 
+    async def _deep_search(self, req: SearchRequest, key: str, t0: float) -> SearchResponse:
+        """Multi-hop Deep Search ('搜得深'): query decomposition -> Hop-1 parallel retrieval &
+        enrichment -> adaptive Hop-2 lead discovery (follow-up queries + deeply linked primary
+        citations/subpages) -> cross-hop canonical dedup + strict precision rerank."""
+        s = get_settings()
+        timings: dict[str, int] = {}
+        deep_trace: list[dict[str, Any]] = []
+
+        # 1. Query understanding + sub-query planning -----------------------------------
+        t = time.time()
+        pq = await self.qu.understand(req.query, category=req.category, use_llm=True, language=req.language)
+        if req.include_domains:
+            pq.include_domains = list(dict.fromkeys(pq.include_domains + [d.lower() for d in req.include_domains]))
+        if req.exclude_domains:
+            pq.exclude_domains = list(dict.fromkeys(pq.exclude_domains + [d.lower() for d in req.exclude_domains]))
+        if req.start_published_date:
+            pq.start_date = parse_date(req.start_published_date) or pq.start_date
+        if req.end_published_date:
+            pq.end_date = parse_date(req.end_published_date) or pq.end_date
+        timings["understand"] = int((time.time() - t) * 1000)
+        pq = self._enforce_faithful_queries(pq)
+
+        from .intent_guard import build_intent, guard_query, query_faithfulness
+
+        orig_intent = build_intent(pq.original)
+
+        def _keeps_anchor(cand_q: str) -> bool:
+            """A generated sub-query must still target the user's original question."""
+            return query_faithfulness(cand_q, orig_intent).ok
+
+        # Deep-search follow-ups are sanitized the same way as Agent queries.
+        def _safe_followup(cand_q: str) -> str | None:
+            return guard_query(cand_q, orig_intent)[0]
+
+        raw_h1 = list(dict.fromkeys([pq.search_query] + list(pq.neural_queries or [])))
+        hop1_queries = [q for q in raw_h1 if q == pq.search_query or _keeps_anchor(q)][:3]
+        deep_trace.append({"stage": "decompose", "queries": hop1_queries, "entities": pq.core_entities})
+
+        # 2. Hop-1 parallel multi-angle retrieval ---------------------------------------
+        t = time.time()
+        providers = self.registry.for_query(pq)
+        per_provider = max(req.num_results + 4, s.vertical_results_per_provider)
+
+        async def _run_subq(sub_q: str) -> dict[str, list[SearchHit]]:
+            sub_pq = ParsedQuery(
+                original=pq.original,
+                search_query=sub_q,
+                neural_queries=[sub_q],
+                category=pq.category,
+                explicit_category=pq.explicit_category,
+                lang=pq.lang,
+                start_date=pq.start_date,
+                end_date=pq.end_date,
+                include_domains=pq.include_domains,
+                exclude_domains=pq.exclude_domains,
+                verticals=pq.verticals,
+                intent=pq.intent,
+                core_entities=pq.core_entities,
+                want_repos=pq.want_repos,
+            )
+            sub_provs = self.registry.for_query(sub_pq) if sub_q != pq.search_query else providers
+            return await self._gather(sub_provs, sub_pq, per_provider, req.pageno)
+
+        hop1_dicts = await asyncio.gather(*(_run_subq(q) for q in hop1_queries))
+        combined_lists: dict[str, list[SearchHit]] = {}
+        for idx, d in enumerate(hop1_dicts):
+            tag = "" if idx == 0 else f"@hop1_{idx}"
+            for src, rows in d.items():
+                combined_lists[f"{src}{tag}"] = rows
+        timings["hop1_retrieve"] = int((time.time() - t) * 1000)
+
+        # 3. Hop-1 fusion + strict noise gate + canonical dedup + enrich ----------------
+        t = time.time()
+        hop1_hits, fuse_stats = fuse_with_stats(
+            combined_lists,
+            pq,
+            limit=max(20, req.num_results * 2),
+            dedup_canonical=req.dedup_canonical,
+            strict_filter=req.strict_filter,
+        )
+        deduped_count = fuse_stats["deduped_count"]
+        filtered_noise_count = fuse_stats["filtered_noise_count"]
+        raw_total = sum(len(v) for v in combined_lists.values())
+        await self._mark_indexed(hop1_hits[:10])
+        need_h1 = [h for h in hop1_hits[:6] if h.text is None]
+        if need_h1:
+            await self._enrich(need_h1, timeout=4.5)
+        timings["hop1_enrich"] = int((time.time() - t) * 1000)
+        deep_trace.append(
+            {
+                "stage": "hop1",
+                "candidates": raw_total,
+                "kept": len(hop1_hits),
+                "enriched": len(need_h1),
+            }
+        )
+
+        # 4. Hop-2 adaptive deep lead expansion (buried citations, subpages & new queries)
+        t = time.time()
+        seen_urls = {h.norm_url for h in hop1_hits}
+        candidate_links: list[dict[str, str]] = []
+        seen_cand: set[str] = set()
+        for h in hop1_hits[:6]:
+            for bucket in ("citations", "subpages"):
+                for item in ((h.links or {}).get(bucket) or [])[:6]:
+                    u = (item.get("url") or "").strip()
+                    nu = normalize_url(u)
+                    if not u.startswith("http") or nu in seen_urls or nu in seen_cand:
+                        continue
+                    seen_cand.add(nu)
+                    candidate_links.append({"url": u, "title": (item.get("title") or url_domain(u))[:100], "kind": bucket})
+
+        followup_queries: list[str] = []
+        drill_urls: list[str] = []
+        if s.llm_configured and (hop1_hits or candidate_links):
+            from ..llm.client import LLMClient
+
+            h1_lines = [
+                f"- {h.title[:90]} ({url_domain(h.url)}): {(h.snippet or (h.text or ''))[:180]}"
+                for h in hop1_hits[:6]
+            ]
+            link_lines = [f"[{i}] {lk['title']} ({lk['url'][:100]})" for i, lk in enumerate(candidate_links[:12])]
+            plan_prompt = (
+                "You are a Deep Search planner for an AI Agent search engine.\n"
+                "Review Hop-1 findings and deeply linked candidate URLs. Decide how to dig DEEPER for authoritative primary facts that aren't fully covered yet.\n"
+                f"Original query: {req.query}\n"
+                f"Hop-1 queries already run: {hop1_queries}\n\n"
+                "Hop-1 findings:\n" + ("\n".join(h1_lines) or "(none)") + "\n\n"
+                "Candidate linked primary pages/citations/subpages:\n" + ("\n".join(link_lines) or "(none)") + "\n\n"
+                "Return strict JSON only:\n"
+                '{"followup_queries": ["0-2 new razor-sharp follow-up queries that MUST retain the core target entity (NEVER drop the target company/person name or invent unrelated companies!)"], '
+                '"drill_indices": [0-3 indices from candidate links worth reading directly]}'
+            )
+            try:
+                plan = await LLMClient.get().chat_json(
+                    [{"role": "system", "content": "Output strict JSON only."}, {"role": "user", "content": plan_prompt}],
+                    temperature=0.0,
+                    timeout=9.0,
+                    max_tokens=260,
+                    enable_thinking=False,
+                )
+                if isinstance(plan, dict):
+                    seen_qs = {q.lower().strip() for q in hop1_queries}
+                    for fq in plan.get("followup_queries") or []:
+                        fqs = str(fq).strip()
+                        if len(fqs) < 2:
+                            continue
+                        safe_q = _safe_followup(fqs)
+                        if safe_q and safe_q.lower() not in seen_qs:
+                            seen_qs.add(safe_q.lower())
+                            followup_queries.append(safe_q)
+                    followup_queries = followup_queries[:2]
+                    for idx in plan.get("drill_indices") or []:
+                        if isinstance(idx, int) and 0 <= idx < len(candidate_links):
+                            drill_urls.append(candidate_links[idx]["url"])
+                    drill_urls = list(dict.fromkeys(drill_urls))[:3]
+            except Exception as e:  # noqa: BLE001
+                log.debug("deep search hop-2 planner skipped: %s", e)
+        elif candidate_links:
+            ranked_lk = self._rank_child_links(hop1_hits[0].url if hop1_hits else "", candidate_links, query=pq.search_query, limit=2)
+            drill_urls = [x["url"] for x in ranked_lk if x.get("url")]
+
+        # Execute Hop-2 follow-up searches and primary link crawls in parallel
+        hop2_lists: dict[str, list[SearchHit]] = {}
+        hop2_link_hits: list[SearchHit] = []
+        hop2_tasks: list[Any] = [_run_subq(fq) for fq in followup_queries]
+        if drill_urls:
+            hop2_tasks.append(fetch_many(drill_urls, timeout=5.0, respect_robots=False))
+        if hop2_tasks:
+            hop2_res = await asyncio.gather(*hop2_tasks, return_exceptions=True)
+            for idx, fq in enumerate(followup_queries):
+                res_d = hop2_res[idx]
+                if isinstance(res_d, dict):
+                    for src, rows in res_d.items():
+                        hop2_lists[f"{src}@hop2_{idx}"] = rows
+            if drill_urls:
+                fps = hop2_res[-1]
+                if isinstance(fps, list):
+                    for u_c, fp in zip(drill_urls, fps):
+                        if not fp.ok:
+                            continue
+                        ex = await asyncio.to_thread(extract_page, fp)
+                        if not ex.ok:
+                            continue
+                        fu = fp.final_url or u_c
+                        hop2_link_hits.append(
+                            SearchHit(
+                                url=fu,
+                                title=ex.title or fu,
+                                snippet=truncate_chars(ex.description or ex.text, 340),
+                                source="deep_citation",
+                                sources=["deep_citation"],
+                                score=0.85,
+                                fused_score=0.055,
+                                published_date=parse_date(ex.published_date) if ex.published_date else None,
+                                category=guess_category(fu, ex.title, ex.text[:300]),
+                                lang=ex.lang,
+                                author=ex.author,
+                                text=ex.text,
+                                media=ex.compact_media(),
+                                links=ex.compact_links(max_citations=8, max_subpages=8),
+                                outline=ex.outline[:16],
+                                extra={"deep_hop": 2},
+                            )
+                        )
+        timings["hop2_expand"] = int((time.time() - t) * 1000)
+        deep_trace.append(
+            {
+                "stage": "hop2",
+                "followup_queries": followup_queries,
+                "drilled_urls": [h.url for h in hop2_link_hits],
+            }
+        )
+
+        # 5. Cross-hop merge + canonical dedup + strict noise removal + graded rerank ---
+        t = time.time()
+        all_lists = {**combined_lists, **hop2_lists}
+        if hop2_link_hits:
+            all_lists["deep_citation"] = hop2_link_hits
+        providers_used = list(dict.fromkeys(src.split("@")[0] for src, rows in all_lists.items() if rows))
+        total_candidates = sum(len(v) for v in all_lists.values())
+
+        # Preserve already-enriched full text across hop1 hits
+        enriched_by_url = {h.norm_url: h for h in hop1_hits + hop2_link_hits if h.text}
+        merged, final_fuse_stats = fuse_with_stats(
+            all_lists,
+            pq,
+            limit=max(24, req.num_results * 2),
+            dedup_canonical=req.dedup_canonical,
+            strict_filter=req.strict_filter,
+        )
+        deduped_count = final_fuse_stats["deduped_count"]
+        filtered_noise_count = final_fuse_stats["filtered_noise_count"]
+        for h in merged:
+            prev = enriched_by_url.get(h.norm_url)
+            if prev:
+                h.merge(prev)
+
+        need_h2 = [h for h in merged[: max(s.enrich_top_k, req.num_results)] if h.text is None]
+        if need_h2 and (req.livecrawl or s.livecrawl_default) != "never":
+            await self._enrich(need_h2[:6], timeout=4.0)
+        if req.dedup_canonical and len(merged) >= 2:
+            merged, post_dups = deduplicate_canonical(merged, pq)
+            deduped_count += post_dups
+
+        head = merged[: max(18, req.num_results * 2)]
+        if req.rerank and head:
+            head = await rerank(pq.search_query, head, llm=True, pq=pq)
+            if any("llm_grade" in h.extra for h in head):
+                pre_n = len(head)
+                good_hits = [h for h in head if h.extra.get("llm_grade", 1) > 0]
+                high_hits = [h for h in good_hits if h.extra.get("llm_grade", 1) >= 2]
+                head = high_hits if (req.strict_filter and len(high_hits) >= min(4, req.num_results)) else good_hits
+                filtered_noise_count += pre_n - len(head)
+            elif req.strict_filter:
+                pre_n = len(head)
+                head = [h for h in head if (h.rerank_score is None or h.rerank_score >= 0.22)]
+                filtered_noise_count += pre_n - len(head)
+        timings["rerank_dedup"] = int((time.time() - t) * 1000)
+
+        final_hits = head[: req.num_results]
+        if req.subpages > 0 and final_hits:
+            target_q = req.subpage_target or pq.search_query
+            await asyncio.gather(
+                *(
+                    self._attach_subpages(h, query=target_q, max_subpages=min(req.subpages, 5), max_chars=req.text_max_chars or 1500)
+                    for h in final_hits[: min(len(final_hits), 4)]
+                )
+            )
+        if req.highlights:
+            with_highlights(pq.search_query, final_hits, req.highlight_max_chars)
+
+        results = [self._to_dict(h, req, pq) for h in final_hits]
+        deep_trace.append(
+            {
+                "stage": "finalize",
+                "returned": len(results),
+                "deduped": deduped_count,
+                "filtered_noise": filtered_noise_count,
+            }
+        )
+        resp = SearchResponse(
+            query=req.query,
+            results=results,
+            request_id=key[-16:],
+            resolved_query=self._resolved(pq),
+            search_type="deep",
+            latency_ms=int((time.time() - t0) * 1000),
+            timings=timings,
+            providers_used=providers_used,
+            total_candidates=total_candidates,
+            deduped_count=deduped_count,
+            filtered_noise_count=filtered_noise_count,
+            deep_trace=deep_trace,
+        )
+        if not req.debug and results:
+            cache_set(key, {k: v for k, v in resp.__dict__.items() if k != "cached"}, s.cache_ttl_search)
+        if final_hits:
+            try:
+                from ..indexing.pipeline import IndexingPipeline
+
+                indexable = [
+                    h
+                    for h in final_hits[: s.enrich_top_k]
+                    if h.extra.get("llm_grade", 2) >= 2 and h.final_score >= 0.35
+                ]
+                if indexable:
+                    IndexingPipeline.get().enqueue_background(indexable, source="deep_search")
+            except Exception:
+                pass
+        return resp
+
     # ------------------------------------------------------------------ helpers
+    @staticmethod
+    def _enforce_faithful_queries(pq: ParsedQuery) -> ParsedQuery:
+        """Drop generated query variants that drifted away from the user's original question.
+
+        The precision pipeline (fusion gates, strict filter, graded rerank) is anchored to
+        ``pq.search_query`` / ``pq.neural_queries``, so a single drifted variant would make the
+        whole pipeline optimise for the wrong target.
+        """
+        from .intent_guard import build_intent, guard_query
+
+        intent = build_intent(pq.original)
+        if not intent.enforceable:
+            return pq
+
+        main_q, _ = guard_query(pq.search_query, intent)
+        if main_q:
+            pq.search_query = main_q
+
+        kept: list[str] = [pq.search_query]
+        for cand in pq.neural_queries or []:
+            if cand == pq.search_query:
+                continue
+            # guard_query strips anything the user did not write, so a drifted variant becomes a
+            # safe (if less specific) query for the SAME target instead of a different one.
+            run_q, _verdict = guard_query(cand, intent)
+            if run_q and run_q not in kept:
+                kept.append(run_q)
+        pq.neural_queries = list(dict.fromkeys(kept))[:4]
+        return pq
+
     async def _gather(self, providers, pq: ParsedQuery, limit: int, pageno: int = 1) -> dict[str, list[SearchHit]]:
         s = get_settings()
 
@@ -492,11 +881,28 @@ class Orchestrator:
                     "homepage",
                     "pdf_pages",
                     "llm_grade",
+                    "authority_tier",
+                    "authority_label",
+                    "authority_score",
+                    "duplicate_count",
+                    "also_seen_on",
+                    "relevance_cov",
+                    "deep_hop",
                 )
                 and v is not None
             }
             if keep:
                 d["extra"] = keep
+            if h.extra.get("authority_tier"):
+                d["authority"] = {
+                    "tier": h.extra.get("authority_tier"),
+                    "label": h.extra.get("authority_label"),
+                    "score": h.extra.get("authority_score"),
+                }
+            if h.extra.get("duplicate_count"):
+                d["duplicate_count"] = h.extra.get("duplicate_count")
+                if h.extra.get("also_seen_on"):
+                    d["also_seen_on"] = h.extra.get("also_seen_on")
         return d
 
     @staticmethod
