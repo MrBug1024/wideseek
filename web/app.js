@@ -324,6 +324,11 @@ async function navigateTo(rawPath, { push = true } = {}) {
     showPublicScreen("login");
     return;
   }
+  if (path === "/docs" || path.startsWith("/docs/")) {
+    const slug = path === "/docs" ? "quickstart" : path.slice("/docs/".length);
+    showPublicScreen("docs", slug);
+    return;
+  }
 
   const meta = ROUTE_META[path];
   if (!meta) {
@@ -336,6 +341,7 @@ async function navigateTo(rawPath, { push = true } = {}) {
   document.body.classList.add("mode-console");
   $("landingScreen").classList.add("hidden");
   $("loginScreen").classList.add("hidden");
+  $("docsScreen")?.classList.add("hidden");
   $("consoleScreen").classList.remove("hidden");
 
   // Toggle active sidebar item
@@ -370,15 +376,18 @@ async function navigateTo(rawPath, { push = true } = {}) {
   else if (path === "/templates") renderTemplatesGrid();
 }
 
-function showPublicScreen(which) {
+function showPublicScreen(which, docSlug = "quickstart") {
   document.body.classList.remove("mode-console");
   document.body.classList.add("mode-public");
   $("consoleScreen").classList.add("hidden");
   $("landingScreen").classList.toggle("hidden", which !== "landing");
   $("loginScreen").classList.toggle("hidden", which !== "login");
+  $("docsScreen")?.classList.toggle("hidden", which !== "docs");
   window.scrollTo(0, 0);
   if (which === "login" && window.WideSeekPublic?.refreshLoginScreen) {
     window.WideSeekPublic.refreshLoginScreen();
+  } else if (which === "docs" && window.WideSeekDocs?.open) {
+    window.WideSeekDocs.open(docSlug, state.authenticated);
   }
 }
 
@@ -2207,7 +2216,11 @@ function openCommandPalette() {
 
 function renderCommandList(filter) {
   const q = (filter || "").toLowerCase();
-  const entries = Object.entries(ROUTE_META).filter(
+  const allRoutes = [
+    ...Object.entries(ROUTE_META),
+    ["/docs", { title: "Docs", sub: "Developer usage & API integration guides" }],
+  ];
+  const entries = allRoutes.filter(
     ([path, m]) => !q || m.title.toLowerCase().includes(q) || m.sub.toLowerCase().includes(q) || path.includes(q)
   );
   $("cmdListBody").innerHTML = entries
@@ -2252,6 +2265,7 @@ async function initEngineMetadata() {
 document.addEventListener("DOMContentLoaded", async () => {
   initTheme();
   window.WideSeekPublic?.init();
+  window.WideSeekDocs?.init();
   loadSessions();
   initEngineMetadata();
 
@@ -2684,6 +2698,9 @@ document.addEventListener("DOMContentLoaded", async () => {
 });
 
 window.WideSeekApp = {
+  navigateTo,
+  getRevealedKey: () => activeSecretOrPlaceholder(),
+  revealDefaultKey: () => (state.defaultKey ? ensureRevealedKey(state.defaultKey.id) : Promise.resolve(null)),
   async onAuthSuccess(nextPath = "/home") {
     await fetchAuthState();
     await navigateTo(nextPath);

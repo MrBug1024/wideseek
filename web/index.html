@@ -5,8 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>WideSeek · Search & Data Infrastructure for AI Agents</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
-  <link rel="stylesheet" href="/ui/style.css?v=20261208b" />
-  <link rel="stylesheet" href="/ui/landing.css?v=20261208b" />
+  <link rel="stylesheet" href="/ui/style.css?v=20261208d" />
+  <link rel="stylesheet" href="/ui/landing.css?v=20261208d" />
+  <link rel="stylesheet" href="/ui/docs.css?v=20261208d" />
 </head>
 <body class="mode-public">
 
@@ -35,7 +36,7 @@
         <a class="mk-nav-link" href="#sec-efficiency">Highlights &amp; Dedup</a>
         <a class="mk-nav-link" href="#sec-benchmarks">Benchmarks</a>
         <a class="mk-nav-link" href="#sec-security">Enterprise &amp; SSO</a>
-        <a class="mk-nav-link" href="/docs" target="_blank" rel="noopener">API Docs ↗</a>
+        <a class="mk-nav-link" href="/docs" data-spa-nav="/docs">Docs</a>
       </nav>
 
       <div class="mk-nav-actions" id="mkNavAuthActions">
@@ -58,7 +59,7 @@
         </p>
         <div class="mk-hero-ctas">
           <a class="mk-btn-white" href="/login" data-spa-nav="/home">Go to API Dashboard →</a>
-          <a class="mk-btn-outline-light" href="/docs" target="_blank" rel="noopener">Explore OpenAPI Reference ↗</a>
+          <a class="mk-btn-outline-light" href="/docs" data-spa-nav="/docs">Explore Developer Docs →</a>
         </div>
       </div>
 
@@ -258,7 +259,7 @@
         </div>
         <div style="display:flex;gap:10px;flex-wrap:wrap">
           <a class="mk-btn-white" href="/login" data-spa-nav="/home">Sign in with Renhe SSO →</a>
-          <a class="mk-btn-outline-light" href="/docs" target="_blank" rel="noopener">OpenAPI Docs ↗</a>
+          <a class="mk-btn-outline-light" href="/docs" data-spa-nav="/docs">Developer Docs →</a>
         </div>
       </div>
 
@@ -288,11 +289,11 @@
           <a href="/api-keys" data-spa-nav="/api-keys">API Keys</a>
         </div>
         <div class="mk-fcol">
-          <div class="mk-fcol-head">[Enterprise SSO]</div>
+          <div class="mk-fcol-head">[Developers &amp; SSO]</div>
+          <a href="/docs" data-spa-nav="/docs">开发与对接文档</a>
+          <a href="/docs/mcp" data-spa-nav="/docs/mcp">MCP 与 OpenAI SDK</a>
           <a href="https://sso.rhdata.cn/docs/" target="_blank" rel="noopener">人和 SSO 接入规范 ↗</a>
           <a href="https://sso.rhdata.cn/portal/" target="_blank" rel="noopener">SSO 客户端自助门户 ↗</a>
-          <a href="/docs" target="_blank" rel="noopener">OpenAPI / Swagger ↗</a>
-          <a href="/health" target="_blank" rel="noopener">System Health ↗</a>
         </div>
       </div>
 
@@ -487,13 +488,12 @@
       <!-- Learn -->
       <div class="sb-group">
         <div class="sb-group-label">Learn</div>
-        <a class="sb-item" href="/docs" target="_blank" rel="noopener">
+        <button type="button" class="sb-item" data-spa-nav="/docs">
           <span class="sb-item-left">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
             <span>Docs</span>
           </span>
-          <span class="sb-ext-arr">↗</span>
-        </a>
+        </button>
         <button type="button" class="sb-item" id="sbOpenMcpBtn">
           <span class="sb-item-left">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
@@ -576,7 +576,7 @@
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
           <span>Copy for AI</span>
         </button>
-        <a class="btn-secondary btn-sm" href="/docs" target="_blank" rel="noopener">Docs</a>
+        <a class="btn-secondary btn-sm" href="/docs" data-spa-nav="/docs">Docs</a>
         <button id="topbarAiChatBtn" class="btn-secondary btn-sm" type="button">AI Chat</button>
         <a id="topbarBalancePill" class="balance-pill" href="/billing" data-spa-nav="/billing">$10.00</a>
       </div>
@@ -1445,6 +1445,58 @@
 </div>
 
 <!-- =========================================================================
+     SCREEN 4: DEVELOPER DOCUMENTATION CENTER (/docs & /docs/:slug)
+     ========================================================================= -->
+<div id="docsScreen" class="docs-screen hidden">
+  <header class="docs-header">
+    <div class="docs-header-left">
+      <a class="docs-brand" href="/docs" data-spa-nav="/docs">
+        <span class="sb-logo-mark" aria-hidden="true">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round"><path d="M12 4L20 19H4L12 4Z"/></svg>
+        </span>
+        <span>WideSeek</span>
+        <span class="docs-pill">DOCS</span>
+      </a>
+
+      <div class="docs-search-wrap">
+        <svg class="docs-search-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+        <input id="docsSearchInput" class="docs-search-input" type="text" autocomplete="off" placeholder="搜索使用指南、接口或参数…" />
+        <div id="docsSearchResults" class="docs-search-results hidden"></div>
+      </div>
+
+      <nav class="docs-top-tabs" aria-label="Documentation sections">
+        <button type="button" class="docs-top-tab active" data-topgroup="start">快速开始</button>
+        <button type="button" class="docs-top-tab" data-topgroup="api">核心接口参考</button>
+        <button type="button" class="docs-top-tab" data-topgroup="sdk">SDK 与 MCP 生态</button>
+      </nav>
+    </div>
+
+    <div class="docs-header-right">
+      <button type="button" id="docsInjectKeyBtn" class="btn-secondary btn-sm hidden">填入我的 API Key</button>
+      <button type="button" id="docsCopyPageBtn" class="btn-secondary btn-sm" title="复制本页 Markdown 以便粘贴给 Cursor / Claude">Copy for AI</button>
+      <a id="docsBackConsoleBtn" class="btn-primary btn-sm" href="/home" data-spa-nav="/home">← 返回控制台</a>
+    </div>
+  </header>
+
+  <div class="docs-layout">
+    <aside id="docsSidebar" class="docs-sidebar" aria-label="Documentation sidebar"></aside>
+    <main id="docsArticle" class="docs-article"></main>
+    <aside class="docs-toc" aria-label="On this page">
+      <div class="docs-toc-head">本页目录</div>
+      <div id="docsTocLinks"></div>
+      <div class="docs-toc-card">
+        <div style="font-weight:600;font-size:12.5px;margin-bottom:5px">在线调试与密钥</div>
+        <div class="dim" style="font-size:11.8px;margin-bottom:10px">前往控制台可视化联调参数并查看实时请求日志。</div>
+        <div style="display:grid;gap:6px">
+          <a class="btn-secondary btn-xs" href="/playground/search" data-spa-nav="/playground/search">打开 Search Playground</a>
+          <a class="btn-secondary btn-xs" href="/api-keys" data-spa-nav="/api-keys">管理 API Keys</a>
+        </div>
+      </div>
+    </aside>
+  </div>
+</div>
+
+<!-- =========================================================================
      SHARED OVERLAYS: REQUEST INSPECTOR DRAWER, DRILLDOWN, MODALS & TOOLTIPS
      ========================================================================= -->
 
@@ -1544,7 +1596,8 @@
   <div id="lbCaption" class="lightbox-caption"></div>
 </div>
 
-<script src="/ui/landing.js?v=20261208b"></script>
-<script src="/ui/app.js?v=20261208b"></script>
+<script src="/ui/landing.js?v=20261208d"></script>
+<script src="/ui/docs.js?v=20261208d"></script>
+<script src="/ui/app.js?v=20261208d"></script>
 </body>
 </html>

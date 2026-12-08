@@ -228,7 +228,23 @@ async def test_console_keys_telemetry_requests_and_usage(monkeypatch):
         r_csv = await ac.get("/api/console/usage/export?kind=volume")
         assert r_csv.status_code == 200 and "Total_Requests" in r_csv.text
 
-        # 6. Verify SPA HTML entry routes
-        for spa_path in ("/", "/login", "/home", "/playground/search", "/usage", "/request-history", "/api-keys"):
+        # 6. Verify SPA HTML entry routes & confirm FastAPI Swagger/OpenAPI is strictly disabled
+        for spa_path in (
+            "/",
+            "/login",
+            "/docs",
+            "/docs/search",
+            "/docs/mcp",
+            "/home",
+            "/playground/search",
+            "/usage",
+            "/request-history",
+            "/api-keys",
+        ):
             r_html = await ac.get(spa_path)
             assert r_html.status_code == 200 and "text/html" in r_html.headers["content-type"]
+            assert "swagger-ui" not in r_html.text.lower()
+
+        for blocked_schema_path in ("/openapi.json", "/redoc"):
+            r_schema = await ac.get(blocked_schema_path)
+            assert r_schema.status_code == 404
