@@ -17,6 +17,7 @@ from ..config import get_settings
 from ..http import get_client
 from ..llm.client import LLMClient
 from ..models import ParsedQuery, SearchHit
+from ..net_guard import safe_get
 from ..utils import normalize_url
 
 log = logging.getLogger("wideseek.visual")
@@ -336,7 +337,7 @@ async def load_image_input(
         if not src_url.startswith(("http://", "https://")):
             raise ValueError("image_url must start with http:// or https://")
         client = await get_client()
-        r = await client.get(src_url, timeout=12.0)
+        r = await safe_get(client, src_url, timeout=12.0)
         if r.status_code >= 400 or not r.content:
             raise ValueError(f"Failed to fetch image URL (HTTP {r.status_code})")
         raw = r.content[:_MAX_IMAGE_BYTES]

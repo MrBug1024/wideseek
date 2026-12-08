@@ -7,8 +7,9 @@ import re
 import xml.etree.ElementTree as ET
 from urllib.parse import urljoin, urlsplit
 
-from ..http import fetch_text
+from ..http import fetch_text, get_client
 from ..keywords import extract_keywords
+from ..net_guard import BlockedURLError, ensure_public_url, safe_get
 from ..utils import normalize_url, url_domain
 
 log = logging.getLogger("wideseek.discovery")
@@ -65,6 +66,7 @@ async def sitemap_urls(url: str, limit: int = 1000) -> list[str]:
     """Collect URLs from sitemap.xml / sitemap index / robots.txt Sitemap: directives."""
     parts = urlsplit(url if "://" in url else f"https://{url}")
     origin = f"{parts.scheme}://{parts.netloc}"
+    await ensure_public_url(origin + "/")
     candidates = [urljoin(origin, "/sitemap.xml"), urljoin(origin, "/sitemap_index.xml"), urljoin(origin, "/sitemap-index.xml")]
     robots = await fetch_text(urljoin(origin, "/robots.txt"), timeout=8.0)
     if robots:
@@ -77,6 +79,11 @@ async def sitemap_urls(url: str, limit: int = 1000) -> list[str]:
         if u in visited:
             continue
         visited.add(u)
+        try:
+            await ensure_public_url(u)
+        except BlockedURLError as e:
+            log.info("sitemap: skipping blocked URL %s: %s", u, e)
+            continue
         txt = await fetch_text(u, timeout=10.0, max_bytes=10_000_000)
         if not txt:
             continue
@@ -98,7 +105,11 @@ async def rss_urls(feed_url: str, limit: int = 100) -> list[tuple[str, str, str]
     """(url, title, published) entries of an RSS/Atom feed."""
     import feedparser
 
-    d = await asyncio.to_thread(feedparser.parse, feed_url)
+    # Fetch the feed ourselves instead of letting feedparser do it: feedparser follows redirects
+    # without validation, which would reopen the SSRF path through /v1/index.
+    client = await get_client()
+    resp = await safe_get(client, feed_url, timeout=15.0)
+    d = await asyncio.to_thread(feedparser.parse, resp.content)
     out = []
     for e in d.entries[:limit]:
         link = e.get("link")
@@ -109,6 +120,7 @@ async def rss_urls(feed_url: str, limit: int = 100) -> list[tuple[str, str, str]
 
 
 async def links_from_page(url: str, same_site_only: bool = True, limit: int = 200) -> list[str]:
+    await ensure_public_url(url)
     html = await fetch_text(url, timeout=10.0)
     if not html:
         return []

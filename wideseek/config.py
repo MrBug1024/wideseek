@@ -238,6 +238,10 @@ class Settings(BaseSettings):
         "Chrome/126.0 Safari/537.36 WideSeekBot/0.3 (+https://github.com/wideseek)"
     )
     respect_robots: bool = True
+    # SSRF guard (net_guard): only public destinations on allowlisted ports are fetched.
+    # Set fetch_allow_private_hosts=true for intranet deployments that must index internal hosts.
+    fetch_allow_private_hosts: bool = False
+    fetch_allowed_ports: list[int] = Field(default_factory=lambda: [80, 443])
     text_max_chars_default: int = 3000
     highlight_max_chars: int = 300
     cache_ttl_search: int = 3600 * 12
@@ -256,7 +260,7 @@ class Settings(BaseSettings):
     # ------------------------------------------------------------------ eval
     eval_dir: Path = PROJECT_ROOT / "wideseek" / "eval" / "golden"
 
-    @field_validator("searxng_categories", "client_api_keys", mode="before")
+    @field_validator("searxng_categories", "client_api_keys", "fetch_allowed_ports", mode="before")
     @classmethod
     def _split(cls, v):
         if isinstance(v, str):

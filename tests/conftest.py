@@ -56,3 +56,18 @@ def no_http_cache(monkeypatch):
     monkeypatch.setattr(cache_mod, "cache_get", lambda key: None)
     monkeypatch.setattr(cache_mod, "cache_set", lambda key, value, ttl: None)
     yield
+
+
+@pytest.fixture(autouse=True)
+def public_dns(monkeypatch):
+    """Mocked hosts (respx) usually do not resolve; default every hostname to a public IP.
+
+    SSRF tests override ``resolve_host_ips`` themselves to simulate private answers.
+    """
+    import wideseek.net_guard as net_guard
+
+    async def _fake_resolve(host: str, port: int) -> list[str]:
+        return ["93.184.216.34"]
+
+    monkeypatch.setattr(net_guard, "resolve_host_ips", _fake_resolve)
+    yield
