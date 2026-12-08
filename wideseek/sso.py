@@ -48,11 +48,16 @@ def request_origin(request: Request) -> str:
 
 
 def is_loopback_request(request: Request) -> bool:
+    """True only when the transport peer is itself loopback.
+
+    ``X-Forwarded-For`` is deliberately ignored: behind a reverse proxy the peer is the proxy
+    (usually 127.0.0.1), so honouring a client-controlled header would let any proxied caller
+    reach loopback-only endpoints (admin takeover via /auth/dev-login). If loopback-only routes
+    must be reached through a proxy, run uvicorn with ``--proxy-headers --forwarded-allow-ips=<proxy-ip>``
+    so that uvicorn rewrites ``request.client`` from trusted headers; do not trust XFF here.
+    """
     client_host = (request.client.host if request.client else "") or ""
-    fwd = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
-    if fwd and fwd not in ("127.0.0.1", "::1", "localhost"):
-        return False
-    return client_host in ("127.0.0.1", "::1", "localhost", "testclient", "")
+    return client_host in ("127.0.0.1", "::1", "localhost", "testclient")
 
 
 def sanitize_next_path(next_path: str | None) -> str:

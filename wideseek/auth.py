@@ -367,5 +367,6 @@ def verify_admin(request: Request) -> None:
             raise HTTPException(status_code=403, detail="Valid admin key required (x-admin-key or Bearer)")
         return
     client_host = (request.client.host if request.client else "") or ""
-    if client_host not in ("127.0.0.1", "::1", "localhost", "testclient", ""):
+    # Transport peer only: never trust X-Forwarded-For here (a proxy peer is 127.0.0.1 too).
+    if client_host not in ("127.0.0.1", "::1", "localhost", "testclient"):
         raise HTTPException(status_code=403, detail="Set WIDESEEK_ADMIN_KEY to manage keys from non-local hosts")

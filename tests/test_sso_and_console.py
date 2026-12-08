@@ -146,6 +146,8 @@ async def test_renhe_oidc_sso_pkce_jwks_login_and_logout(monkeypatch, respx_mock
 
 async def test_console_keys_telemetry_requests_and_usage(monkeypatch):
     monkeypatch.setenv("WIDESEEK_AUTH_REQUIRED", "true")
+    # Dev login is opt-in since W-02; this test drives the loopback dev-login flow on purpose.
+    monkeypatch.setenv("WIDESEEK_DEV_LOGIN_ENABLED", "true")
     reset_settings()
 
     async def fake_search(self, req):

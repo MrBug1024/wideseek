@@ -30,6 +30,7 @@ def isolated_settings(tmp_path, monkeypatch):
         "WIDESEEK_RERANKER_MODEL",
         "WIDESEEK_QDRANT_URL",
         "WIDESEEK_AUTH_REQUIRED",
+        "WIDESEEK_DEV_LOGIN_ENABLED",
         "WIDESEEK_ADMIN_KEY",
         "WIDESEEK_CLIENT_API_KEYS",
         "OIDC_ISSUER",
@@ -42,6 +43,9 @@ def isolated_settings(tmp_path, monkeypatch):
     ):
         monkeypatch.delenv(k, raising=False)
     reset_settings()
+    # Legacy API tests exercise the keyless loopback flow; the secure default (auth required,
+    # dev login off) is asserted explicitly in tests/test_security_defaults.py.
+    monkeypatch.setenv("WIDESEEK_AUTH_REQUIRED", "false")
     s = cfg_mod.get_settings()
     s.ensure_dirs()
     yield s

@@ -485,8 +485,12 @@ async def auth_callback(
 @router.post("/auth/dev-login")
 async def auth_dev_login(body: DevLoginIn, request: Request):
     s = get_settings()
-    if not (s.dev_login_enabled and is_loopback_request(request)):
-        raise HTTPException(403, "Developer preview login is restricted to local loopback (127.0.0.1 / localhost)")
+    if not s.dev_login_enabled:
+        raise HTTPException(
+            403, "Developer login is disabled (set WIDESEEK_DEV_LOGIN_ENABLED=true for local development)"
+        )
+    if not is_loopback_request(request):
+        raise HTTPException(403, "Developer login is restricted to local loopback peers (127.0.0.1 / localhost)")
 
     db = ConsoleDB.get()
     clean_email = (body.email or "developer@rhdata.cn").strip()

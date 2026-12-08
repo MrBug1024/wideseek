@@ -631,25 +631,17 @@ def create_app() -> FastAPI:
 
     @app.get("/health")
     async def health():
+        # Unauthenticated liveness endpoint: expose status only, never upstream URLs or keys.
         from ..config import get_settings
-        from ..llm.client import LLMClient
         from ..providers.registry import Registry
 
         s = get_settings()
-        active_model = LLMClient.get().model if s.llm_configured else None
         out = {
             "status": "ok",
             "version": "0.4.0",
             "auth_required": s.auth_required,
-            "searxng": {"url": s.searxng_url, "enabled": s.searxng_enabled},
-            "llm": s.llm_configured,
-            "ai": {
-                "configured": s.llm_configured,
-                "base_url": s.llm_base_url,
-                "model_catalog_url": s.model_catalog_url,
-                "active_model": active_model,
-                "api_key_set": bool(s.api_key),
-            },
+            "searxng": {"enabled": s.searxng_enabled},
+            "llm": {"configured": s.llm_configured},
             "mcp": {"http": "/mcp", "sse": "/mcp/sse"},
             "providers": {},
         }
@@ -683,12 +675,12 @@ def create_app() -> FastAPI:
             active_model = client.model
             catalog_models = [m["id"] for m in catalog]
         out = {
-            "providers": Registry.get().describe(),
+            # Whitelist provider metadata: describe() includes upstream URLs we do not expose here.
+            "providers": [
+                {k: v for k, v in p.items() if k in ("name", "vertical")} for p in Registry.get().describe()
+            ],
             "categories_count": len(CATEGORIES),
-            "auth": {
-                "required": s.auth_required,
-                "managed_keys_count": len(ApiKeyManager.get().list_keys()),
-            },
+            "auth": {"required": s.auth_required},
             "mcp": {"streamable_http": "/mcp", "sse": "/mcp/sse"},
             "settings": {
                 "embedding_model": s.embedding_model,
@@ -700,11 +692,8 @@ def create_app() -> FastAPI:
                 ),
                 "livecrawl_default": s.livecrawl_default,
                 "index_on_search": s.index_on_search,
-                "searxng_url": s.searxng_url,
                 "llm": {
                     "configured": s.llm_configured,
-                    "base_url": s.llm_base_url,
-                    "model_catalog_url": s.model_catalog_url,
                     "model": active_model,
                     "catalog_models": catalog_models,
                     "query_understanding": s.llm_query_understanding,

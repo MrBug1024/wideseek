@@ -41,7 +41,9 @@ class Settings(BaseSettings):
     host: str = "127.0.0.1"
     port: int = 8000
     log_level: str = "INFO"
-    auth_required: bool = False  # True = require valid wsk_... client API key on API/MCP calls
+    # Secure by default: API/MCP calls need a valid wsk_... key or an authenticated console session.
+    # Turn off explicitly for local development: `wideseek serve --no-require-auth` (or WIDESEEK_AUTH_REQUIRED=false).
+    auth_required: bool = True
     client_api_keys: list[str] = Field(default_factory=list)  # static client keys (comma-separated env supported)
     admin_key: str | None = None  # optional admin token for /admin/keys management endpoints
 
@@ -77,7 +79,8 @@ class Settings(BaseSettings):
     session_secret: str | None = None
     session_cookie_name: str = "wideseek_session"
     session_ttl_seconds: int = 3600 * 24 * 7
-    dev_login_enabled: bool = True
+    # Off by default: dev login mints an admin session for any email and must be opt-in.
+    dev_login_enabled: bool = False
 
     # ------------------------------------------------------------------ metasearch (SearXNG)
     searxng_enabled: bool = True
