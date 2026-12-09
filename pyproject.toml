@@ -44,7 +44,15 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8,<9", "pytest-asyncio>=0.23,<2", "respx>=0.21,<1", "ruff>=0.5,<1"]
+dev = [
+  "pytest>=8,<9",
+  "pytest-asyncio>=0.23,<2",
+  "respx>=0.21,<1",
+  "ruff>=0.5,<1",
+  "mypy>=1.14,<2",
+  "vulture>=2.14,<3",
+  "hypothesis>=6.120,<7",
+]
 playwright = ["playwright>=1.45,<2"]
 
 [project.scripts]
@@ -70,5 +78,25 @@ line-length = 120
 target-version = "py311"
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "W"]
-ignore = ["E501", "E702", "E741"]
+select = ["E", "F", "I", "W", "B", "UP"]
+ignore = ["E501", "E702", "E741", "B008"]
+
+[tool.mypy]
+python_version = "3.11"
+ignore_missing_imports = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+no_implicit_optional = true
+
+# 已 0 缺口的核心包直接锁死 disallow_untyped_defs，后续只增不减
+[[tool.mypy.overrides]]
+module = [
+  "wideseek.net_guard",
+  "wideseek.auth",
+  "wideseek.sso",
+  "wideseek.llm.*",
+  "wideseek.eval.*",
+  "wideseek.agent.*",
+]
+disallow_untyped_defs = true
+
