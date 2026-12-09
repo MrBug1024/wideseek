@@ -51,6 +51,9 @@ playwright = ["playwright>=1.45"]
 wideseek = "wideseek.cli:app"
 wideseek-mcp = "wideseek.cli:mcp"
 
+[tool.setuptools]
+license-files = ["LICENSE"]
+
 [tool.setuptools.packages.find]
 include = ["wideseek*"]
 
