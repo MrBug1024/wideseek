@@ -14,6 +14,7 @@ import hashlib
 import logging
 import re
 from datetime import UTC
+from typing import Any
 from urllib.parse import quote
 
 from ..cache import cache_get, cache_set
@@ -93,12 +94,10 @@ class JuejinProvider(SearchProvider):
         for i, entry in enumerate(rows):
             if not isinstance(entry, dict):
                 continue
-            model: dict[str, Any] = (
-                entry.get("result_model") if isinstance(entry.get("result_model"), dict) else entry
-            )
-            info: dict[str, Any] = (
-                model.get("article_info") if isinstance(model.get("article_info"), dict) else {}
-            )
+            result_model = entry.get("result_model")
+            model: dict[str, Any] = result_model if isinstance(result_model, dict) else entry
+            article_info = model.get("article_info")
+            info: dict[str, Any] = article_info if isinstance(article_info, dict) else {}
             aid = info.get("article_id") or model.get("article_id")
             title = strip_html(info.get("title") or model.get("title") or "").strip()
             brief = strip_html(info.get("brief_content") or model.get("brief_content") or "").strip()

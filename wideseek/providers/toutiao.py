@@ -10,6 +10,7 @@ import json
 import logging
 import re
 from datetime import UTC, datetime
+from typing import Any
 
 from ..cache import cache_get, cache_set
 from ..http import get_client, get_stateless_client
@@ -43,7 +44,8 @@ def _extract_toutiao_items(html: str, limit: int) -> list[dict]:
         d = obj.get("data")
         if not isinstance(d, dict):
             continue
-        disp: dict[str, Any] = d.get("display") if isinstance(d.get("display"), dict) else {}
+        display = d.get("display")
+        disp: dict[str, Any] = display if isinstance(display, dict) else {}
 
         # Title
         title = ""
