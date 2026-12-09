@@ -87,7 +87,7 @@ def create_app() -> FastAPI:
 
     app = FastAPI(
         title="WideSeek",
-        version="0.4.0",
+        version="0.4.1",
         description="WideSeek Enterprise Search & Agent API",
         # Swagger/ReDoc live under /api/*; /docs stays the SPA documentation page.
         docs_url="/api/docs",
@@ -675,7 +675,7 @@ def create_app() -> FastAPI:
         s = get_settings()
         out = {
             "status": "ok",
-            "version": "0.4.0",
+            "version": "0.4.1",
             "auth_required": s.auth_required,
             "searxng": {"enabled": s.searxng_enabled},
             "llm": {"configured": s.llm_configured},
