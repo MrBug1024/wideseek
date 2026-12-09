@@ -1,6 +1,8 @@
 """SSRF guard (W-01) regression tests: static checks, DNS answers, redirect hops, gateways."""
 from __future__ import annotations
 
+import ipaddress
+
 import httpx
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -108,6 +110,31 @@ async def test_public_hostname_passes():
 async def test_intranet_opt_out_allows_private_targets(monkeypatch):
     monkeypatch.setattr(get_settings(), "fetch_allow_private_hosts", True)
     assert await ensure_public_url("http://127.0.0.1:8080/admin") == "http://127.0.0.1:8080/admin"
+
+
+async def test_fake_ip_dns_range_is_blocked_by_default(monkeypatch):
+    async def _resolve(host: str, port: int) -> list[str]:
+        return ["198.18.5.179"]
+
+    monkeypatch.setattr(net_guard, "resolve_host_ips", _resolve)
+    with pytest.raises(BlockedURLError):
+        await ensure_public_url("https://example.com/")
+
+
+async def test_fake_ip_dns_range_allowed_when_configured(monkeypatch):
+    async def _resolve(host: str, port: int) -> list[str]:
+        return ["198.18.5.179"]
+
+    monkeypatch.setattr(net_guard, "resolve_host_ips", _resolve)
+    monkeypatch.setattr(get_settings(), "fetch_trusted_resolver_cidrs", ["198.18.0.0/15"])
+    assert await ensure_public_url("https://example.com/") == "https://example.com/"
+
+
+def test_trusted_resolver_ranges_never_cover_private_peers():
+    networks = (ipaddress.ip_network("198.18.0.0/15"),)
+    assert net_guard.is_trusted_resolver_ip("198.18.5.179", networks)
+    assert not net_guard.is_trusted_resolver_ip("10.0.0.1", networks)
+    assert not net_guard.is_trusted_resolver_ip("127.0.0.1", networks)
 
 
 def _mock_client(handler) -> httpx.AsyncClient:

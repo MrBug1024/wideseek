@@ -245,6 +245,10 @@ class Settings(BaseSettings):
     # Set fetch_allow_private_hosts=true for intranet deployments that must index internal hosts.
     fetch_allow_private_hosts: bool = False
     fetch_allowed_ports: list[int] = Field(default_factory=lambda: [80, 443])
+    # Transparent proxies with fake-IP DNS (Clash/Mihomo TUN etc.) resolve every public host
+    # into a reserved range such as 198.18.0.0/15. List those ranges here so the SSRF guard
+    # treats them as proxy-mapped public traffic; loopback/private peers are still rejected.
+    fetch_trusted_resolver_cidrs: list[str] = Field(default_factory=list)
     text_max_chars_default: int = 3000
     highlight_max_chars: int = 300
     cache_ttl_search: int = 3600 * 12
@@ -263,7 +267,9 @@ class Settings(BaseSettings):
     # ------------------------------------------------------------------ eval
     eval_dir: Path = PROJECT_ROOT / "wideseek" / "eval" / "golden"
 
-    @field_validator("searxng_categories", "client_api_keys", "fetch_allowed_ports", mode="before")
+    @field_validator(
+        "searxng_categories", "client_api_keys", "fetch_allowed_ports", "fetch_trusted_resolver_cidrs", mode="before"
+    )
     @classmethod
     def _split(cls, v):
         if isinstance(v, str):

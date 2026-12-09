@@ -13,6 +13,11 @@ HTTP client is allowed to touch it.  The guard:
 * verifies the peer address of the established connection when the transport exposes
   it, closing the DNS-rebinding window between resolution and connect.
 
+Transparent proxies that use fake-IP DNS (Clash/Mihomo TUN and friends) map every public
+hostname into a reserved range such as ``198.18.0.0/15``.  Such ranges can be declared in
+``WIDESEEK_FETCH_TRUSTED_RESOLVER_CIDRS``; addresses inside them are accepted as
+proxy-mapped public traffic, while loopback/private peers are still rejected.
+
 Self-hosted intranet deployments can opt out with ``WIDESEEK_FETCH_ALLOW_PRIVATE_HOSTS=true``.
 """
 from __future__ import annotations
@@ -60,6 +65,30 @@ def is_public_ip(value: str | ipaddress.IPv4Address | ipaddress.IPv6Address) -> 
     if ip.is_multicast or ip.is_unspecified:
         return False
     return ip.is_global
+
+
+def trusted_resolver_networks() -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]:
+    """Ranges declared as fake-IP/proxy mappings by ``fetch_trusted_resolver_cidrs``."""
+    try:
+        raw = get_settings().fetch_trusted_resolver_cidrs or []
+    except Exception:  # noqa: BLE001 - settings must never break a safety check
+        return ()
+    networks = []
+    for item in raw:
+        try:
+            networks.append(ipaddress.ip_network(str(item).strip(), strict=False))
+        except ValueError:
+            log.warning("ignoring invalid fetch_trusted_resolver_cidrs entry: %r", item)
+    return tuple(networks)
+
+
+def is_trusted_resolver_ip(value: str, networks: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]) -> bool:
+    """True when ``value`` falls inside one of the configured fake-IP ranges."""
+    try:
+        addr = ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    return any(addr.version == net.version and addr in net for net in networks)
 
 
 def check_url_static(url: str, *, allowed_ports: set[int] | None = None, allow_private: bool = False) -> str:
@@ -135,12 +164,13 @@ async def ensure_public_url(url: str) -> str:
         raise BlockedURLError(f"host {host} could not be resolved") from exc
     if not addresses:
         raise BlockedURLError(f"host {host} did not resolve to any address")
+    trusted = trusted_resolver_networks()
     for address in addresses:
         try:
             public = is_public_ip(address)
         except ValueError:
             public = False
-        if not public:
+        if not public and not is_trusted_resolver_ip(address, trusted):
             raise BlockedURLError(f"host {host} resolves to a non-public address")
     return checked
 
@@ -203,7 +233,7 @@ async def safe_get(
                 public = is_public_ip(address)
             except ValueError:
                 public = False
-            if not public:
+            if not public and not is_trusted_resolver_ip(address, trusted_resolver_networks()):
                 await response.aclose()
                 raise BlockedURLError("connection reached a non-public address")
         return response
