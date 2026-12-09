@@ -184,6 +184,11 @@ def create_app() -> FastAPI:
             raise HTTPException(400, "urls is required")
         if len(body.urls) > 100:
             raise HTTPException(400, "max 100 urls per request")
+        # Exa returns one result per requested URL, in request order. Dedupe first so the
+        # response stays 1:1 with the input instead of silently collapsing duplicates.
+        urls = list(dict.fromkeys(u.strip() for u in body.urls if u and u.strip()))
+        if not urls:
+            raise HTTPException(400, "urls is required")
         text_max = None
         with_text = bool(body.text)
         if hasattr(body.text, "max_characters") and body.text.max_characters:
@@ -197,7 +202,7 @@ def create_app() -> FastAPI:
             " ".join(body.subpage_target) if isinstance(body.subpage_target, list) else body.subpage_target
         )
         out = await Orchestrator.get().contents(
-            body.urls,
+            urls,
             text_max_chars=text_max or hl_max,
             highlights_query=hl_query,
             livecrawl=body.livecrawl,
@@ -208,7 +213,15 @@ def create_app() -> FastAPI:
             subpages=body.subpages,
             subpage_target=sub_target,
         )
-        return {"statuses": [None if not o.get("error") else "failed" for o in out], "results": out}
+        # Exa contract: statuses[i] describes results[i]; id is the URL the caller sent.
+        statuses: list[dict[str, str]] = []
+        for requested, item in zip(urls, out):
+            err = item.get("error")
+            entry: dict[str, str] = {"id": requested, "status": "error" if err else "success"}
+            if err:
+                entry["error"] = str(err)
+            statuses.append(entry)
+        return {"statuses": statuses, "results": out}
 
     @app.post("/drilldown")
     @app.post("/v1/drilldown", include_in_schema=False)

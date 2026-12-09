@@ -249,7 +249,9 @@ async def test_contents_endpoint_reports_blocked_url():
         r = await ac.post("/contents", json={"urls": ["http://127.0.0.1:8020/stats"], "text": True})
     assert r.status_code == 200
     body = r.json()
-    assert body["statuses"] == ["failed"]
+    assert [s["status"] for s in body["statuses"]] == ["error"]
+    assert body["statuses"][0]["id"] == "http://127.0.0.1:8020/stats"
+    assert "blocked" in body["statuses"][0]["error"]
     assert "blocked" in body["results"][0]["error"]
 
 
