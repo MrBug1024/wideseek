@@ -93,8 +93,12 @@ class JuejinProvider(SearchProvider):
         for i, entry in enumerate(rows):
             if not isinstance(entry, dict):
                 continue
-            model = entry.get("result_model") if isinstance(entry.get("result_model"), dict) else entry
-            info = model.get("article_info") if isinstance(model.get("article_info"), dict) else {}
+            model: dict[str, Any] = (
+                entry.get("result_model") if isinstance(entry.get("result_model"), dict) else entry
+            )
+            info: dict[str, Any] = (
+                model.get("article_info") if isinstance(model.get("article_info"), dict) else {}
+            )
             aid = info.get("article_id") or model.get("article_id")
             title = strip_html(info.get("title") or model.get("title") or "").strip()
             brief = strip_html(info.get("brief_content") or model.get("brief_content") or "").strip()
@@ -103,7 +107,8 @@ class JuejinProvider(SearchProvider):
             url = f"https://juejin.cn/post/{aid}"
             if not _passes_anchor_precheck(pq, title, brief, url):
                 continue
-            author = ((model.get("author_user_info") or {}).get("user_name")) if isinstance(model.get("author_user_info"), dict) else None
+            author_info = model.get("author_user_info")
+            author = author_info.get("user_name") if isinstance(author_info, dict) else None
             tags = [t.get("tag_name") for t in (model.get("tags") or []) if isinstance(t, dict) and t.get("tag_name")]
             ctime = info.get("ctime")
             pub = None
@@ -348,7 +353,7 @@ class PackageRegistryProvider(SearchProvider):
         if not terms:
             return []
         first_tok = terms.split()[0]
-        tasks = []
+        tasks: list[Any] = []
         want_npm = bool(re.search(r"\b(npm|node|nodejs|typescript|javascript|react|vue|nextjs|vite|@[\w\-]+/[\w\-]+)\b", q_raw, re.I))
         want_rust = bool(re.search(r"\b(rust|cargo|crate|crates|tokio|actix|axum)\b", q_raw, re.I))
         want_py = bool(re.search(r"\b(pip|pypi|python|fastapi|pydantic|vllm|sglang|pytorch|langchain)\b", q_raw, re.I))

@@ -203,7 +203,7 @@ class QueryUnderstanding:
             vert, intent = cmap[cat]
             if vert not in pq.verticals:
                 pq.verticals.insert(0, vert)
-            pq.intent = llm_intent
+            pq.intent = intent
 
     # ------------------------------------------------------------------ heuristics
     def heuristic(self, query: str) -> ParsedQuery:
@@ -491,7 +491,7 @@ Important rules:
             "medical",
             "images",
         ):
-            pq.intent = intent
+            pq.intent = llm_intent
             vmap = {
                 "academic": "academic",
                 "code": "code",

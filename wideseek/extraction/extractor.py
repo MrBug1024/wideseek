@@ -436,7 +436,7 @@ def extract_html(fp: FetchedPage) -> Extracted:
             deduplicate=True,
             target_language=None,
         )
-        if doc is not None:
+        if doc is not None and not isinstance(doc, dict):
             ex.title = (doc.title or "").strip()
             ex.text = (doc.text or "").strip()
             ex.author = doc.author

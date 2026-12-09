@@ -43,7 +43,7 @@ def _extract_toutiao_items(html: str, limit: int) -> list[dict]:
         d = obj.get("data")
         if not isinstance(d, dict):
             continue
-        disp = d.get("display") if isinstance(d.get("display"), dict) else {}
+        disp: dict[str, Any] = d.get("display") if isinstance(d.get("display"), dict) else {}
 
         # Title
         title = ""

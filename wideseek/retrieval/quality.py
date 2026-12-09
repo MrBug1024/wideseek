@@ -908,9 +908,9 @@ def extract_query_anchors(pq: ParsedQuery) -> QueryAnchorSpec:
         ent_s = ent.strip()
         if not ent_s:
             continue
-        m_sp = _SPACED_SPEC_RE.fullmatch(ent_s)
-        if m_sp:
-            _add_dist(f"{m_sp.group(1).lower()} {m_sp.group(2).lower()}")
+        m_ent = _SPACED_SPEC_RE.fullmatch(ent_s)
+        if m_ent:
+            _add_dist(f"{m_ent.group(1).lower()} {m_ent.group(2).lower()}")
             continue
         if len(ent_s) == 4 and any(ent_s.endswith(sfx) for sfx in _COMPOUND_BRAND_SUFFIXES_Q):
             if not any(ent_s in full for full in comp_fulls) and _is_cjk_anchor_token(ent_s[:2]):

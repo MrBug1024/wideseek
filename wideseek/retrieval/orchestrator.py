@@ -8,6 +8,7 @@ import hashlib
 import logging
 import time
 from dataclasses import dataclass, field
+from datetime import date
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -18,8 +19,6 @@ from ..extraction.fetcher import _CHALLENGE_GUARD_RE, fetch_many, fetch_one, fet
 from ..keywords import tokenize_for_match
 from ..models import ParsedQuery, SearchHit, guess_category
 from ..providers.registry import Registry
-from datetime import date
-
 from ..utils import normalize_url, parse_date, to_iso, truncate_chars, url_domain
 from .deep_dig import discover_verified_clues
 from .fusion import fuse_with_stats

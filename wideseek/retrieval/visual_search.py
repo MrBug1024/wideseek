@@ -393,7 +393,7 @@ async def analyze_image_forensics(
     )
 
     ck = "vsearch:v1:" + hashlib.md5(f"{metadata.get('sha256')}:{query or ''}:{model or ''}".encode()).hexdigest()
-    messages = [
+    messages: list[dict[str, Any]] = [
         {"role": "system", "content": "You are a precise multimodal visual search analyst. Output strict JSON only."},
         {
             "role": "user",
