@@ -35,4 +35,4 @@ async def test_cache_hit_reports_fresh_latency(monkeypatch):
     assert resp.cached is True
     assert resp.cached_latency_ms == 4650
     assert resp.latency_ms < 1000
-    assert resp.timings["cache_hit"] == resp.latency_ms
+    assert resp.timings["cache_hit"] == 1

@@ -140,7 +140,7 @@ class Orchestrator:
             # every cached call was slow. Keep the original timing separately.
             resp.cached_latency_ms = resp.latency_ms
             resp.latency_ms = int((time.time() - t0) * 1000)
-            resp.timings = {**(resp.timings or {}), "cache_hit": resp.latency_ms}
+            resp.timings = {**(resp.timings or {}), "cache_hit": 1}
             return resp
         if req.mode == "deep":
             return await self._deep_search(req, key, t0)
