@@ -78,6 +78,7 @@ async def test_health_exposes_status_without_upstream_details():
     flat = json.dumps(body)
     for leaked in ("base_url", "model_catalog_url", "api_key_set"):
         assert leaked not in flat
+    assert "store" not in body and "pages" not in flat
 
 
 async def test_stats_does_not_leak_upstream_urls():

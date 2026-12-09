@@ -650,12 +650,7 @@ def create_app() -> FastAPI:
                 t = time.time()
                 ok = await p.health()
                 out["providers"]["searxng"] = {"ok": ok, "ms": int((time.time() - t) * 1000)}
-        try:
-            from ..indexing.pipeline import IndexingPipeline
-
-            out["store"] = IndexingPipeline.get().store.stats()
-        except Exception as e:  # noqa: BLE001
-            out["store"] = {"error": str(e)[:100]}
+        # No index-size counters here: /health is unauthenticated and must stay a liveness probe.
         return out
 
     @app.get("/stats")
