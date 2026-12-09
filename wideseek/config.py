@@ -45,7 +45,12 @@ class Settings(BaseSettings):
     # Secure by default: API/MCP calls need a valid wsk_... key or an authenticated console session.
     # Turn off explicitly for local development: `wideseek serve --no-require-auth` (or WIDESEEK_AUTH_REQUIRED=false).
     auth_required: bool = True
-    client_api_keys: list[str] = Field(default_factory=list)  # static client keys (comma-separated env supported)
+    client_api_keys: Annotated[list[str], NoDecode] = Field(default_factory=list)  # comma-separated env
+    # Static keys are server-to-server credentials: they now share the managed-key guardrails
+    # (scope whitelist, sliding-window RPM and optional total quota) instead of bypassing them.
+    client_api_key_scopes: Annotated[list[str], NoDecode] = Field(default_factory=list)  # empty = every scope
+    client_api_key_rate_limit_rpm: int = 600  # per static key, 60s window; 0 = unlimited
+    client_api_key_quota_total: int = 0  # total requests per static key; 0 = unlimited
     admin_key: str | None = None  # optional admin token for /admin/keys management endpoints
 
     # ------------------------------------------------------------------ OIDC SSO (https://sso.rhdata.cn/docs/)
@@ -272,7 +277,7 @@ class Settings(BaseSettings):
     eval_dir: Path = PROJECT_ROOT / "wideseek" / "eval" / "golden"
 
     @field_validator(
-        "searxng_categories", "client_api_keys", "fetch_allowed_ports", "fetch_trusted_resolver_cidrs", mode="before"
+        "searxng_categories", "client_api_keys", "client_api_key_scopes", "fetch_allowed_ports", "fetch_trusted_resolver_cidrs", mode="before"
     )
     @classmethod
     def _split(cls, v):

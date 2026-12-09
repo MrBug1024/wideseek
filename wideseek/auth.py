@@ -162,6 +162,15 @@ class ApiKeyManager:
             )
             conn.execute("CREATE INDEX IF NOT EXISTS idx_api_key_hits ON api_key_hits(key_id, ts)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_api_keys_hash ON api_keys(key_hash)")
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS env_key_usage (
+                    key_id TEXT PRIMARY KEY,
+                    usage_count INTEGER NOT NULL DEFAULT 0,
+                    last_used_at INTEGER
+                )
+                """
+            )
         finally:
             conn.close()
 
@@ -429,6 +438,20 @@ class ApiKeyManager:
         """Settle one successful request against the key's quota counter."""
         conn = self._connect()
         try:
+            if key_id.startswith("env:"):
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute(
+                    """
+                    INSERT INTO env_key_usage (key_id, usage_count, last_used_at)
+                    VALUES (?, 1, ?)
+                    ON CONFLICT(key_id) DO UPDATE SET
+                        usage_count = usage_count + 1,
+                        last_used_at = excluded.last_used_at
+                    """,
+                    (key_id, now_ts()),
+                )
+                conn.execute("COMMIT")
+                return
             conn.execute(
                 "UPDATE api_keys SET usage_count = usage_count + 1, last_used_at = ? WHERE id = ?",
                 (now_ts(), key_id),
@@ -437,6 +460,58 @@ class ApiKeyManager:
             conn.close()
 
     # ------------------------------------------------------------------ auth
+    @staticmethod
+    def _env_key_scopes(s: Any) -> list[str]:
+        configured = [x for x in (s.client_api_key_scopes or []) if x in ALL_SCOPES]
+        return configured or list(ALL_SCOPES)
+
+    def _verify_env_key(
+        self,
+        raw_key: str,
+        *,
+        scope: str | None,
+        request: Request | None,
+    ) -> dict[str, Any]:
+        """Static env keys share scope / RPM / quota controls instead of being unlimited."""
+        s = get_settings()
+        key_id = "env:" + _hash_key(raw_key)[:16]
+        rec = {"id": key_id, "name": "env-static-key", "source": "env", "scopes": self._env_key_scopes(s)}
+        if scope and scope not in rec["scopes"]:
+            raise HTTPException(status_code=403, detail=f"API key lacks required scope '{scope}'")
+        quota = max(0, int(s.client_api_key_quota_total or 0))
+        rpm = max(0, int(s.client_api_key_rate_limit_rpm or 0))
+        now = time.time()
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT usage_count FROM env_key_usage WHERE key_id = ?", (key_id,)).fetchone()
+            used = int(row["usage_count"]) if row else 0
+            if quota and used >= quota:
+                conn.execute("ROLLBACK")
+                raise HTTPException(status_code=429, detail="API key total quota exceeded")
+            if rpm:
+                inserted = conn.execute(
+                    "INSERT INTO api_key_hits (key_id, ts) VALUES (?, ?)", (key_id, now)
+                ).lastrowid
+                conn.execute(
+                    "DELETE FROM api_key_hits WHERE key_id = ? AND ts <= ?",
+                    (key_id, now - _RPM_WINDOW_SECONDS),
+                )
+                recent = conn.execute(
+                    "SELECT COUNT(*) AS n FROM api_key_hits WHERE key_id = ? AND ts > ?",
+                    (key_id, now - _RPM_WINDOW_SECONDS),
+                ).fetchone()["n"]
+                if recent > rpm:
+                    conn.execute("DELETE FROM api_key_hits WHERE rowid = ?", (inserted,))
+                    conn.execute("ROLLBACK")
+                    raise HTTPException(status_code=429, detail=f"Rate limit exceeded ({rpm} requests/min)")
+            conn.execute("COMMIT")
+        finally:
+            conn.close()
+        if request is not None:
+            request.state.api_key_rec = rec
+        return rec
+
     def verify(
         self,
         raw_key: str | None,
@@ -454,12 +529,9 @@ class ApiKeyManager:
             return None
 
         raw_key = raw_key.strip()
-        # 1. Static environment keys (trusted, not metered)
+        # 1. Static environment keys: same guardrails as managed keys (scope/RPM/quota configurable)
         if raw_key in (s.client_api_keys or []):
-            env_rec = {"id": "env", "name": "env-static-key", "scopes": ALL_SCOPES}
-            if request is not None:
-                request.state.api_key_rec = env_rec
-            return env_rec
+            return self._verify_env_key(raw_key, scope=scope, request=request)
 
         # 2. Managed keys: one immediate transaction guards quota + RPM across processes
         kh = _hash_key(raw_key)
