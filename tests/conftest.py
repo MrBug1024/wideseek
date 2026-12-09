@@ -34,6 +34,8 @@ def isolated_settings(tmp_path, monkeypatch):
         "WIDESEEK_RESPECT_ROBOTS",
         "WIDESEEK_ADMIN_KEY",
         "WIDESEEK_CLIENT_API_KEYS",
+        "WIDESEEK_CORS_ALLOW_ORIGINS",
+        "WIDESEEK_CORS_ALLOW_ALL",
         "OIDC_ISSUER",
         "OIDC_CLIENT_ID",
         "OIDC_CLIENT_SECRET",

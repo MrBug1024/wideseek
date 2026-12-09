@@ -78,7 +78,7 @@ async def lifespan(app: FastAPI):
 
 
 def create_app() -> FastAPI:
-    from ..config import PROJECT_ROOT
+    from ..config import PROJECT_ROOT, get_settings
 
     app = FastAPI(
         title="WideSeek",
@@ -91,13 +91,27 @@ def create_app() -> FastAPI:
     )
 
     app.add_middleware(TelemetryASGIMiddleware)
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+    s = get_settings()
+    cors_origins = [o.strip() for o in (s.cors_allow_origins or []) if o.strip()]
+    if s.cors_allow_all:
+        # Anonymous public API: wildcard origin without credentials (the browser
+        # spec forbids "*" + allow_credentials, and credentialed cookies would be
+        # leaked to every site).
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=["*"],
+            allow_credentials=False,
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
+    elif cors_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=cors_origins,
+            allow_credentials=True,
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
     app.add_middleware(UsageMeterMiddleware)
     app.include_router(console_router)
 

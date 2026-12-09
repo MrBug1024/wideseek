@@ -53,6 +53,15 @@ class Settings(BaseSettings):
     client_api_key_quota_total: int = 0  # total requests per static key; 0 = unlimited
     admin_key: str | None = None  # optional admin token for /admin/keys management endpoints
 
+    # ------------------------------------------------------------------ CORS
+    # Explicit browser origins allowed to call the API with credentials (cookies).
+    # Empty = no cross-origin middleware at all (same-origin UI only).
+    cors_allow_origins: Annotated[list[str], NoDecode] = Field(default_factory=list)
+    # Anonymous wildcard mode: any origin may call the public API, but credentials
+    # (cookies/Authorization from the browser) are NOT shared - never combine with
+    # cors_allow_origins.
+    cors_allow_all: bool = False
+
     # ------------------------------------------------------------------ OIDC SSO (https://sso.rhdata.cn/docs/)
     oidc_issuer: str = Field(
         default="https://sso.rhdata.cn/realms/main",
@@ -277,13 +286,28 @@ class Settings(BaseSettings):
     eval_dir: Path = PROJECT_ROOT / "wideseek" / "eval" / "golden"
 
     @field_validator(
-        "searxng_categories", "client_api_keys", "client_api_key_scopes", "fetch_allowed_ports", "fetch_trusted_resolver_cidrs", mode="before"
+        "searxng_categories",
+        "client_api_keys",
+        "client_api_key_scopes",
+        "cors_allow_origins",
+        "fetch_allowed_ports",
+        "fetch_trusted_resolver_cidrs",
+        mode="before",
     )
     @classmethod
     def _split(cls, v):
         if isinstance(v, str):
             return [x.strip() for x in v.split(",") if x.strip()]
         return v
+
+    @model_validator(mode="after")
+    def _validate_cors(self) -> Settings:
+        if self.cors_allow_all and self.cors_allow_origins:
+            raise ValueError(
+                "cors_allow_all and cors_allow_origins are mutually exclusive: "
+                "a wildcard origin cannot be combined with credentialed origins"
+            )
+        return self
 
     @model_validator(mode="after")
     def _sync_ai_endpoints(self) -> Settings:
