@@ -129,7 +129,7 @@ def _filter_bing_decoys(query: str, rows: list[SearchHit]) -> list[SearchHit]:
         log.info("bing decoy SERP rejected for %r (%.0f%% dictionary decoys)", query, dict_ratio * 100)
         return []
 
-    kept = [h for h, is_d in zip(rows, dict_flags) if not is_d]
+    kept = [h for h, is_d in zip(rows, dict_flags, strict=True) if not is_d]
     if not kept:
         return []
 

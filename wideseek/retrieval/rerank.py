@@ -172,14 +172,14 @@ async def rerank(
     )
     max_fused = max((h.fused_score for h in head), default=0.0) or 1.0
     if api_scores is not None:
-        for h, api_sc, lex_sc in zip(head, api_scores, lex_scores):
+        for h, api_sc, lex_sc in zip(head, api_scores, lex_scores, strict=False):
             norm_api = api_sc if 0.0 <= api_sc <= 1.0 else float(1.0 / (1.0 + pow(2.718281828, -api_sc / 2.0)))
             fused_norm = min(1.0, h.fused_score / max_fused) if h.fused_score > 0 else 0.0
             h.rerank_score = 0.8 * norm_api + 0.2 * lex_sc
             h.final_score = round(min(1.0, 0.75 * h.rerank_score + 0.25 * fused_norm), 4)
         head.sort(key=lambda h: -h.final_score)
     else:
-        for h, lex_sc in zip(head, lex_scores):
+        for h, lex_sc in zip(head, lex_scores, strict=False):
             fused_norm = min(1.0, h.fused_score / max_fused) if h.fused_score > 0 else 0.0
             h.rerank_score = round(lex_sc, 4)
             h.final_score = round(min(1.0, 0.68 * lex_sc + 0.32 * fused_norm), 4)
@@ -234,7 +234,7 @@ async def llm_rerank(query: str, hits: list[SearchHit], *, pq: ParsedQuery | Non
         f"Query: {query}\n{ent_note}{items}"
     )
     sig = "|".join(f"{h.norm_url}:{(h.snippet or '')[:48]}" for h in hits)
-    ck = "llm_rr:v2:" + hashlib.md5(f"{query}||{sig}".encode("utf-8")).hexdigest()
+    ck = "llm_rr:v2:" + hashlib.md5(f"{query}||{sig}".encode()).hexdigest()
     try:
         client = LLMClient.get()
         fast_m = getattr(client, "fast_model", None)

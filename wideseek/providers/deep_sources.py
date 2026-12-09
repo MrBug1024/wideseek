@@ -13,6 +13,7 @@ import asyncio
 import hashlib
 import logging
 import re
+from datetime import UTC
 from urllib.parse import quote
 
 from ..cache import cache_get, cache_set
@@ -64,7 +65,7 @@ class JuejinProvider(SearchProvider):
         q = web_query(pq.search_query, max_words=6)
         if not q:
             return []
-        ck = "juejin:v1:" + hashlib.md5(f"{q}:{limit}".encode("utf-8")).hexdigest()
+        ck = "juejin:v1:" + hashlib.md5(f"{q}:{limit}".encode()).hexdigest()
         cached = cache_get(ck)
         if isinstance(cached, list):
             rows = cached
@@ -107,10 +108,10 @@ class JuejinProvider(SearchProvider):
             ctime = info.get("ctime")
             pub = None
             if ctime and str(ctime).isdigit():
-                from datetime import datetime, timezone
+                from datetime import datetime
 
                 try:
-                    pub = datetime.fromtimestamp(int(ctime), tz=timezone.utc).date()
+                    pub = datetime.fromtimestamp(int(ctime), tz=UTC).date()
                 except Exception:
                     pub = None
             diggs = info.get("digg_count") or 0
@@ -481,7 +482,7 @@ class ArchiveOrgProvider(SearchProvider):
         q = web_query(pq.search_query, max_words=6)
         if not q or len(q) < 3:
             return []
-        ck = "ia:v1:" + hashlib.md5(f"{q}:{limit}".encode("utf-8")).hexdigest()
+        ck = "ia:v1:" + hashlib.md5(f"{q}:{limit}".encode()).hexdigest()
         data = await fetch_json(
             "https://archive.org/advancedsearch.php",
             params={

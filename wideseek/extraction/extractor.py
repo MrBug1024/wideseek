@@ -74,11 +74,11 @@ class Extracted:
 def _meta(html: str, *names: str) -> str | None:
     for n in names:
         m = re.search(
-            r'<meta[^>]+(?:name|property)=["\']%s["\'][^>]*content=["\']([^"\']+)["\']' % re.escape(n),
+            rf'<meta[^>]+(?:name|property)=["\']{re.escape(n)}["\'][^>]*content=["\']([^"\']+)["\']',
             html,
             re.I,
         ) or re.search(
-            r'<meta[^>]+content=["\']([^"\']+)["\'][^>]*(?:name|property)=["\']%s["\']' % re.escape(n),
+            rf'<meta[^>]+content=["\']([^"\']+)["\'][^>]*(?:name|property)=["\']{re.escape(n)}["\']',
             html,
             re.I,
         )

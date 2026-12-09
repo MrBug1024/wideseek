@@ -214,7 +214,7 @@ class VectorStore:
         )
         page_points, chunk_points = [], []
         ci = 0
-        for idx, (d, sp) in enumerate(zip(docs, sparse_pages)):
+        for idx, (d, sp) in enumerate(zip(docs, sparse_pages, strict=True)):
             pid = stable_uuid("page", d.url)
             ts = now_ts()
             published_ts = None

@@ -21,7 +21,8 @@ import json
 import logging
 import re
 import time
-from typing import Any, AsyncIterator
+from collections.abc import AsyncIterator
+from typing import Any
 
 from ..config import get_settings
 from ..llm.client import LLMClient
@@ -1070,11 +1071,11 @@ class SearchAgent:
                     for idx in to_run
                 )
             )
-            ran_by_idx = dict(zip(to_run, ran))
+            ran_by_idx = dict(zip(to_run, ran, strict=True))
             exec_results = [ran_by_idx.get(i) or skipped[i] for i in range(len(parsed_calls))]
             added_sources = len(pool.items) - prev_pool_count
 
-            for pc, (_obs, meta) in zip(parsed_calls, exec_results):
+            for pc, (_obs, meta) in zip(parsed_calls, exec_results, strict=True):
                 if pc["name"] == "read_webpage" and meta.get("failed"):
                     u = str(pc["args"].get("url") or "")
                     dom = _domain_of(u)
@@ -1155,7 +1156,7 @@ class SearchAgent:
                         "minimal new information. Stop calling tools and write the complete final answer with [N] citations now."
                     )
 
-            for idx_pc, (pc, (obs_str, meta)) in enumerate(zip(parsed_calls, exec_results)):
+            for idx_pc, (pc, (obs_str, meta)) in enumerate(zip(parsed_calls, exec_results, strict=True)):
                 if idx_pc in drift_notes:
                     dn = drift_notes[idx_pc]
                     try:

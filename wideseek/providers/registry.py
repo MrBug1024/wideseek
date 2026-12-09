@@ -169,7 +169,7 @@ class Registry:
         # 1. Domain-scoped fast path: only dispatch providers that can serve the requested domains
         if pq.include_domains:
             wanted = {"searxng", "neural"}
-            doms = [d.lower().lstrip("www.") for d in pq.include_domains]
+            doms = [d.lower().removeprefix("www.") for d in pq.include_domains]
             matched_direct = False
             for d in doms:
                 for suffix, pname in _DOMAIN_PROVIDER_MAP:

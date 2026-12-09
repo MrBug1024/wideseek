@@ -235,7 +235,7 @@ def create_app() -> FastAPI:
         )
         # Exa contract: statuses[i] describes results[i]; id is the URL the caller sent.
         statuses: list[dict[str, str]] = []
-        for requested, item in zip(urls, out):
+        for requested, item in zip(urls, out, strict=True):
             err = item.get("error")
             entry: dict[str, str] = {"id": requested, "status": "error" if err else "success"}
             if err:
@@ -461,7 +461,7 @@ def create_app() -> FastAPI:
                     try:
                         msg = await asyncio.wait_for(q.get(), timeout=15.0)
                         yield f"event: message\ndata: {json.dumps(msg, ensure_ascii=False)}\n\n"
-                    except asyncio.TimeoutError:
+                    except TimeoutError:
                         yield ": keepalive\n\n"
             finally:
                 mcp_hub.remove(sid)
@@ -789,6 +789,7 @@ def create_app() -> FastAPI:
         @app.get("/templates", response_class=HTMLResponse, include_in_schema=False)
         @app.get("/playground/{subpage}", response_class=HTMLResponse, include_in_schema=False)
         async def spa_entry(subpage: str | None = None):
+            _ = subpage  # path param kept for FastAPI routing; the SPA reads location.pathname
             return _render_spa()
 
         @app.get("/favicon.ico", include_in_schema=False)

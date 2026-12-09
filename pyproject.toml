@@ -82,7 +82,9 @@ select = ["E", "F", "I", "W", "B", "UP"]
 ignore = ["E501", "E702", "E741", "B008"]
 
 [tool.mypy]
-python_version = "3.11"
+# numpy 2.x ships PEP 695 stubs, so the checker must parse as 3.12; the runtime
+# floor stays >=3.10 and ruff (target py311) enforces syntax compatibility.
+python_version = "3.12"
 ignore_missing_imports = true
 warn_unused_ignores = true
 warn_redundant_casts = true

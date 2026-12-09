@@ -69,7 +69,7 @@ class IndexingPipeline:
         urls = [u for u in dict.fromkeys(urls) if u and u.startswith("http")]
         pages = await fetch_many(urls, **fetch_kwargs)
         out = []
-        for u, fp in zip(urls, pages):
+        for u, fp in zip(urls, pages, strict=True):
             if not fp.ok:
                 out.append((u, fp, Extracted(url=u, method="failed")))
                 continue
@@ -139,7 +139,7 @@ class IndexingPipeline:
             return rep
         try:
             cats = self.classifier.classify_batch([(d.url, d.title, d.summary) for d in docs])
-            for d, c in zip(docs, cats):
+            for d, c in zip(docs, cats, strict=True):
                 d.category = c
         except Exception as e:  # noqa: BLE001
             log.warning("classification failed: %s", e)

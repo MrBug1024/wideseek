@@ -48,7 +48,7 @@ class SeznamProvider(SearchProvider):
         q = web_query(pq.search_query, max_words=8)
         if len(q) < 3:
             return []
-        ck = "seznam:v1:" + hashlib.md5(f"{q}:{limit}".encode("utf-8")).hexdigest()
+        ck = "seznam:v1:" + hashlib.md5(f"{q}:{limit}".encode()).hexdigest()
         items = cache_get(ck)
         if not isinstance(items, list):
             await self.throttle_async()
@@ -143,7 +143,7 @@ class HuggingFaceProvider(SearchProvider):
             return []
         is_ds = pq.category == "dataset" or bool(re.search(r"数据集|\bdatasets?\b|benchmark", pq.original, re.I))
         kind = "datasets" if is_ds else "models"
-        ck = f"hf:{kind}:" + hashlib.md5(f"{q}:{limit}".encode("utf-8")).hexdigest()
+        ck = f"hf:{kind}:" + hashlib.md5(f"{q}:{limit}".encode()).hexdigest()
         data = await fetch_json(
             f"https://huggingface.co/api/{kind}",
             params={"search": q, "limit": min(limit, 8), "sort": "downloads", "direction": -1},
@@ -203,7 +203,7 @@ class PubMedProvider(SearchProvider):
                 break
         if not q:
             return []
-        ck = "pubmed:v1:" + hashlib.md5(f"{q}:{limit}".encode("utf-8")).hexdigest()
+        ck = "pubmed:v1:" + hashlib.md5(f"{q}:{limit}".encode()).hexdigest()
         cached = cache_get(ck)
         if isinstance(cached, list):
             rows = cached
@@ -283,7 +283,7 @@ class V2exProvider(SearchProvider):
         q = web_query(pq.search_query, max_words=5)
         if not q:
             return []
-        ck = "v2ex:v1:" + hashlib.md5(f"{q}:{limit}".encode("utf-8")).hexdigest()
+        ck = "v2ex:v1:" + hashlib.md5(f"{q}:{limit}".encode()).hexdigest()
         data = await fetch_json(
             "https://www.sov2ex.com/api/search",
             params={"q": q, "size": min(limit, 8)},
@@ -336,7 +336,7 @@ class WikimediaImagesProvider(SearchProvider):
         q = web_query(pq.search_query, max_words=6)
         if not q:
             return []
-        ck = "wmimg:v1:" + hashlib.md5(f"{q}:{limit}".encode("utf-8")).hexdigest()
+        ck = "wmimg:v1:" + hashlib.md5(f"{q}:{limit}".encode()).hexdigest()
         data = await fetch_json(
             "https://commons.wikimedia.org/w/api.php",
             params={

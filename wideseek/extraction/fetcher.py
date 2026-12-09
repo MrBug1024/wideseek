@@ -218,7 +218,7 @@ async def fetch_rendered_dom(url: str, *, timeout: float = 12.0) -> FetchedPage 
         )
         try:
             stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             proc.kill()
             return None
         if not stdout or len(stdout) < 300:

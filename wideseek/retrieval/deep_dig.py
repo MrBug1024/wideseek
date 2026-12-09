@@ -177,7 +177,7 @@ def discover_verified_clues(
                 continue
             other_anchors.append(a)
         facets = [f for f in (intent.facets[:2] if intent.facets else []) if f not in top_alias and f not in ("数据", "公司", "企业")]
-        tail = " ".join((other_anchors[:2] + facets[:1]))
+        tail = " ".join(other_anchors[:2] + facets[:1])
         _push_query(f"{top_alias} {tail}".strip())
 
     # Strategy 2b: Exact-quoted multi-anchor query when Hop-1 hits are sparse (<3) and query wasn't already quoted

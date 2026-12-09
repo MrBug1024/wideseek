@@ -47,7 +47,7 @@ class So360ImageProvider(SearchProvider):
         q = _clean_image_query(pq.search_query)
         if not q:
             return []
-        ck = "so360img:v1:" + hashlib.md5(f"{q}:{limit}".encode("utf-8")).hexdigest()
+        ck = "so360img:v1:" + hashlib.md5(f"{q}:{limit}".encode()).hexdigest()
         data = await fetch_json(
             "https://image.so.com/j",
             params={"q": q, "sn": 0, "pn": max(limit * 2, 16)},
@@ -83,7 +83,7 @@ class So360ImageProvider(SearchProvider):
         scored.sort(key=lambda x: (-x[0], x[1]))
         hits: list[SearchHit] = []
         seen_pages: set[str] = set()
-        for rank, (sc, _, it) in enumerate(scored):
+        for _rank, (sc, _, it) in enumerate(scored):
             img_url = (it.get("img") or it.get("thumb") or "").strip()
             thumb_url = (it.get("thumb") or img_url).strip()
             page_url = (it.get("link") or img_url).strip()
