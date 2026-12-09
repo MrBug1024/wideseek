@@ -5,14 +5,20 @@ Supports standard developer auth conventions out-of-the-box:
 - ``x-api-key: wsk_...`` (Exa SDK native header)
 - ``?api_key=wsk_...`` (SSE / webhook query parameter)
 - Authenticated SSO Console session cookie (for interactive Playground tools)
+
+Key metadata and metering live in SQLite (``api_keys.db``) behind WAL, so concurrent
+requests and ``uvicorn --workers N`` processes share one atomic counter instead of
+rewriting a JSON file per request.  Usage is settled after a successful response; failed
+requests do not consume the total quota.
 """
 from __future__ import annotations
 
 import base64
-import collections
 import hashlib
 import json
+import logging
 import secrets
+import sqlite3
 import threading
 import time
 import uuid
@@ -25,7 +31,10 @@ from fastapi import HTTPException, Request
 from .config import get_settings
 from .utils import now_ts
 
+log = logging.getLogger("wideseek.auth")
+
 ALL_SCOPES = ["search", "contents", "drilldown", "answer", "agent", "mcp", "index"]
+_RPM_WINDOW_SECONDS = 60.0
 
 
 def _hash_key(raw: str) -> str:
@@ -71,18 +80,37 @@ def _public_rec(rec: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _row_to_rec(row: sqlite3.Row) -> dict[str, Any]:
+    rec = {k: row[k] for k in row.keys()}  # noqa: SIM118 - sqlite3.Row has no .items()
+    raw_scopes = rec.get("scopes")
+    try:
+        scopes = json.loads(raw_scopes) if raw_scopes else []
+    except (TypeError, ValueError):
+        scopes = []
+    rec["scopes"] = [s for s in scopes if s in ALL_SCOPES] or list(ALL_SCOPES)
+    rec["active"] = bool(rec.get("active"))
+    rec["usage_count"] = int(rec.get("usage_count") or 0)
+    rec["rate_limit_rpm"] = int(rec.get("rate_limit_rpm") or 60)
+    rec["qps_limit"] = int(rec.get("qps_limit") or 10)
+    quota = rec.get("quota_total")
+    rec["quota_total"] = int(quota) if quota is not None else None
+    return rec
+
+
 class ApiKeyManager:
+    """SQLite-backed key store with atomic, cross-process rate limiting and metering."""
+
     _inst: ApiKeyManager | None = None
     _lock = threading.Lock()
 
     def __init__(self, store_path: Path | None = None):
         s = get_settings()
-        self.path = Path(store_path or (s.data_dir / "api_keys.json"))
-        self._rw_lock = threading.Lock()
-        self._keys: dict[str, dict[str, Any]] = {}  # id -> record
-        self._by_hash: dict[str, str] = {}          # sha256 -> id
-        self._windows: dict[str, collections.deque] = collections.defaultdict(collections.deque)
-        self._load()
+        raw_path = Path(store_path) if store_path else (s.data_dir / "api_keys.json")
+        self.legacy_path: Path | None = raw_path if raw_path.suffix != ".db" else None
+        self.path = raw_path if raw_path.suffix == ".db" else raw_path.with_suffix(".db")
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._init_db()
+        self._migrate_legacy()
 
     @classmethod
     def get(cls) -> ApiKeyManager:
@@ -92,26 +120,110 @@ class ApiKeyManager:
                     cls._inst = ApiKeyManager()
         return cls._inst
 
-    def _load(self) -> None:
-        if not self.path.exists():
-            return
+    # ------------------------------------------------------------------ storage
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.path, timeout=10.0, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout = 10000")
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.execute("PRAGMA synchronous = NORMAL")
+        return conn
+
+    def _init_db(self) -> None:
+        conn = self._connect()
         try:
-            items = json.loads(self.path.read_text("utf-8"))
-            if isinstance(items, list):
-                for rec in items:
-                    if isinstance(rec, dict) and rec.get("id") and rec.get("key_hash"):
-                        kid = rec["id"]
-                        self._keys[kid] = rec
-                        self._by_hash[rec["key_hash"]] = kid
-        except Exception:
-            pass
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS api_keys (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT,
+                    name TEXT NOT NULL,
+                    prefix TEXT NOT NULL,
+                    key_hash TEXT NOT NULL UNIQUE,
+                    encrypted_key TEXT,
+                    rate_limit_rpm INTEGER NOT NULL DEFAULT 60,
+                    qps_limit INTEGER NOT NULL DEFAULT 10,
+                    quota_total INTEGER,
+                    scopes TEXT NOT NULL DEFAULT '[]',
+                    usage_count INTEGER NOT NULL DEFAULT 0,
+                    created_at INTEGER NOT NULL,
+                    last_used_at INTEGER,
+                    active INTEGER NOT NULL DEFAULT 1
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS api_key_hits (
+                    key_id TEXT NOT NULL,
+                    ts REAL NOT NULL
+                )
+                """
+            )
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_api_key_hits ON api_key_hits(key_id, ts)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_api_keys_hash ON api_keys(key_hash)")
+        finally:
+            conn.close()
 
-    def _save_unlocked(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(list(self._keys.values()), ensure_ascii=False, indent=2), "utf-8")
-        tmp.replace(self.path)
+    def _migrate_legacy(self) -> None:
+        """Import a pre-0.4 ``api_keys.json`` once, then move it aside."""
+        legacy = self.legacy_path
+        if legacy is None or not legacy.exists():
+            return
+        conn = self._connect()
+        try:
+            existing = conn.execute("SELECT COUNT(*) AS n FROM api_keys").fetchone()["n"]
+            if existing:
+                return
+            try:
+                items = json.loads(legacy.read_text("utf-8"))
+            except (OSError, ValueError):
+                return
+            if not isinstance(items, list):
+                return
+            for rec in items:
+                if not isinstance(rec, dict) or not rec.get("id") or not rec.get("key_hash"):
+                    continue
+                self._insert_rec(conn, rec)
+            legacy.rename(legacy.with_name(legacy.name + ".migrated"))
+        finally:
+            conn.close()
 
+    def _insert_rec(self, conn: sqlite3.Connection, rec: dict[str, Any]) -> None:
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO api_keys (
+                id, user_id, name, prefix, key_hash, encrypted_key, rate_limit_rpm,
+                qps_limit, quota_total, scopes, usage_count, created_at, last_used_at, active
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                rec["id"],
+                rec.get("user_id"),
+                rec.get("name") or f"key-{rec['id']}",
+                rec.get("prefix") or "",
+                rec["key_hash"],
+                rec.get("encrypted_key"),
+                max(1, int(rec.get("rate_limit_rpm") or 60)),
+                max(1, int(rec.get("qps_limit") or 10)),
+                int(rec["quota_total"]) if rec.get("quota_total") else None,
+                json.dumps(rec.get("scopes") or ALL_SCOPES),
+                int(rec.get("usage_count") or 0),
+                int(rec.get("created_at") or now_ts()),
+                rec.get("last_used_at"),
+                1 if rec.get("active", True) else 0,
+            ),
+        )
+
+    def _fetch(self, key_id: str) -> dict[str, Any] | None:
+        conn = self._connect()
+        try:
+            row = conn.execute("SELECT * FROM api_keys WHERE id = ?", (key_id,)).fetchone()
+            return _row_to_rec(row) if row else None
+        finally:
+            conn.close()
+
+    # ------------------------------------------------------------------ CRUD
     def create_key(
         self,
         name: str,
@@ -136,23 +248,32 @@ class ApiKeyManager:
             "rate_limit_rpm": eff_rpm,
             "qps_limit": eff_qps,
             "quota_total": int(quota_total) if quota_total else None,
-            "scopes": list(scopes) if scopes else list(ALL_SCOPES),
+            "scopes": [s for s in (scopes or ALL_SCOPES) if s in ALL_SCOPES] or list(ALL_SCOPES),
             "usage_count": 0,
             "created_at": now_ts(),
             "last_used_at": None,
             "active": True,
         }
-        with self._rw_lock:
-            self._keys[kid] = rec
-            self._by_hash[rec["key_hash"]] = kid
-            self._save_unlocked()
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            self._insert_rec(conn, rec)
+            conn.execute("COMMIT")
+        finally:
+            conn.close()
         return _public_rec(rec) | {"key": raw}
 
     def ensure_default_key(self, user_id: str, name: str = "Default") -> dict[str, Any]:
-        with self._rw_lock:
-            for rec in self._keys.values():
-                if rec.get("active", True) and rec.get("user_id") == user_id:
-                    return _public_rec(rec)
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT * FROM api_keys WHERE active = 1 AND user_id = ? ORDER BY created_at ASC LIMIT 1",
+                (user_id,),
+            ).fetchone()
+        finally:
+            conn.close()
+        if row:
+            return _public_rec(_row_to_rec(row))
         return self.create_key(name, rate_limit_rpm=60, qps_limit=10, user_id=user_id)
 
     def list_keys(
@@ -162,27 +283,33 @@ class ApiKeyManager:
         include_unowned: bool = True,
         active_only: bool = False,
     ) -> list[dict[str, Any]]:
-        with self._rw_lock:
-            out: list[dict[str, Any]] = []
-            for rec in self._keys.values():
-                if active_only and not rec.get("active", False):
-                    continue
-                if user_id is not None:
-                    owner = rec.get("user_id")
-                    if owner != user_id and not (include_unowned and owner is None):
-                        continue
-                out.append(_public_rec(rec))
-            out.sort(key=lambda r: int(r.get("created_at") or 0), reverse=True)
-            return out
+        clauses: list[str] = []
+        params: list[Any] = []
+        if active_only:
+            clauses.append("active = 1")
+        if user_id is not None:
+            if include_unowned:
+                clauses.append("(user_id = ? OR user_id IS NULL)")
+            else:
+                clauses.append("user_id = ?")
+            params.append(user_id)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                f"SELECT * FROM api_keys {where} ORDER BY created_at DESC, id DESC", params
+            ).fetchall()
+            return [_public_rec(_row_to_rec(r)) for r in rows]
+        finally:
+            conn.close()
 
     def reveal_key(self, key_id: str, *, user_id: str | None = None) -> str | None:
-        with self._rw_lock:
-            rec = self._keys.get(key_id)
-            if not rec or not rec.get("active", False):
-                return None
-            if user_id is not None and rec.get("user_id") not in (user_id, None):
-                return None
-            return _decrypt_raw_key(rec.get("encrypted_key"))
+        rec = self._fetch(key_id)
+        if not rec or not rec.get("active"):
+            return None
+        if user_id is not None and rec.get("user_id") not in (user_id, None):
+            return None
+        return _decrypt_raw_key(rec.get("encrypted_key"))
 
     def update_key(
         self,
@@ -195,75 +322,121 @@ class ApiKeyManager:
         quota_total: int | None = -1,
         scopes: list[str] | None = None,
     ) -> dict[str, Any] | None:
-        with self._rw_lock:
-            rec = self._keys.get(key_id)
-            if not rec or not rec.get("active", False):
-                return None
-            if user_id is not None and rec.get("user_id") not in (user_id, None):
-                return None
-            if name is not None and name.strip():
-                rec["name"] = name.strip()[:64]
-            if qps_limit is not None:
-                eff_qps = max(1, int(qps_limit))
-                rec["qps_limit"] = eff_qps
-                if rate_limit_rpm is None:
-                    rec["rate_limit_rpm"] = eff_qps * 6
-            if rate_limit_rpm is not None:
-                eff_rpm = max(1, int(rate_limit_rpm))
-                rec["rate_limit_rpm"] = eff_rpm
-                if qps_limit is None:
-                    rec["qps_limit"] = max(1, round(eff_rpm / 6))
-            if quota_total != -1:
-                rec["quota_total"] = int(quota_total) if quota_total else None
-            if scopes is not None and len(scopes) > 0:
-                rec["scopes"] = [s for s in scopes if s in ALL_SCOPES] or list(ALL_SCOPES)
-            self._save_unlocked()
-            return _public_rec(rec)
+        rec = self._fetch(key_id)
+        if not rec or not rec.get("active"):
+            return None
+        if user_id is not None and rec.get("user_id") not in (user_id, None):
+            return None
+        if name is not None and name.strip():
+            rec["name"] = name.strip()[:64]
+        if qps_limit is not None:
+            rec["qps_limit"] = max(1, int(qps_limit))
+            if rate_limit_rpm is None:
+                rec["rate_limit_rpm"] = rec["qps_limit"] * 6
+        if rate_limit_rpm is not None:
+            rec["rate_limit_rpm"] = max(1, int(rate_limit_rpm))
+            if qps_limit is None:
+                rec["qps_limit"] = max(1, round(rec["rate_limit_rpm"] / 6))
+        if quota_total != -1:
+            rec["quota_total"] = int(quota_total) if quota_total else None
+        if scopes is not None and len(scopes) > 0:
+            rec["scopes"] = [s for s in scopes if s in ALL_SCOPES] or list(ALL_SCOPES)
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                """
+                UPDATE api_keys SET name = ?, rate_limit_rpm = ?, qps_limit = ?,
+                    quota_total = ?, scopes = ? WHERE id = ?
+                """,
+                (
+                    rec["name"],
+                    rec["rate_limit_rpm"],
+                    rec["qps_limit"],
+                    rec["quota_total"],
+                    json.dumps(rec["scopes"]),
+                    key_id,
+                ),
+            )
+            conn.execute("COMMIT")
+        finally:
+            conn.close()
+        return _public_rec(rec)
 
     def rotate_key(self, key_id: str, *, user_id: str | None = None) -> dict[str, Any] | None:
-        with self._rw_lock:
-            rec = self._keys.get(key_id)
-            if not rec or not rec.get("active", False):
-                return None
-            if user_id is not None and rec.get("user_id") not in (user_id, None):
-                return None
-            old_hash = rec.get("key_hash")
-            if old_hash:
-                self._by_hash.pop(old_hash, None)
-            raw = "wsk_" + secrets.token_urlsafe(27)
-            rec["prefix"] = f"{raw[:8]}...{raw[-4:]}"
-            rec["key_hash"] = _hash_key(raw)
-            rec["encrypted_key"] = _encrypt_raw_key(raw)
-            self._by_hash[rec["key_hash"]] = key_id
-            self._save_unlocked()
-            return _public_rec(rec) | {"key": raw}
+        rec = self._fetch(key_id)
+        if not rec or not rec.get("active"):
+            return None
+        if user_id is not None and rec.get("user_id") not in (user_id, None):
+            return None
+        raw = "wsk_" + secrets.token_urlsafe(27)
+        rec["prefix"] = f"{raw[:8]}...{raw[-4:]}"
+        rec["key_hash"] = _hash_key(raw)
+        rec["encrypted_key"] = _encrypt_raw_key(raw)
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "UPDATE api_keys SET prefix = ?, key_hash = ?, encrypted_key = ? WHERE id = ?",
+                (rec["prefix"], rec["key_hash"], rec["encrypted_key"], key_id),
+            )
+            conn.execute("COMMIT")
+        finally:
+            conn.close()
+        return _public_rec(rec) | {"key": raw}
 
     def revoke_key(self, id_or_prefix: str, *, user_id: str | None = None) -> bool:
         target = id_or_prefix.strip()
-        with self._rw_lock:
-            for kid, rec in self._keys.items():
-                if kid == target or rec.get("prefix", "").startswith(target) or rec.get("name") == target:
-                    if user_id is not None and rec.get("user_id") not in (user_id, None):
-                        continue
-                    rec["active"] = False
-                    self._save_unlocked()
-                    return True
-        return False
+        conn = self._connect()
+        try:
+            if user_id is None:
+                row = conn.execute(
+                    "SELECT id FROM api_keys WHERE id = ? OR prefix LIKE ? OR name = ? LIMIT 1",
+                    (target, f"{target}%", target),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT id FROM api_keys WHERE (id = ? OR prefix LIKE ? OR name = ?) "
+                    "AND (user_id = ? OR user_id IS NULL) LIMIT 1",
+                    (target, f"{target}%", target, user_id),
+                ).fetchone()
+            if not row:
+                return False
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("UPDATE api_keys SET active = 0 WHERE id = ?", (row["id"],))
+            conn.execute("COMMIT")
+            return True
+        finally:
+            conn.close()
 
     def delete_key(self, key_id: str, *, user_id: str | None = None) -> bool:
-        with self._rw_lock:
-            rec = self._keys.get(key_id)
-            if not rec:
-                return False
-            if user_id is not None and rec.get("user_id") not in (user_id, None):
-                return False
-            kh = rec.get("key_hash")
-            if kh:
-                self._by_hash.pop(kh, None)
-            self._keys.pop(key_id, None)
-            self._save_unlocked()
+        rec = self._fetch(key_id)
+        if not rec:
+            return False
+        if user_id is not None and rec.get("user_id") not in (user_id, None):
+            return False
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("DELETE FROM api_key_hits WHERE key_id = ?", (key_id,))
+            conn.execute("DELETE FROM api_keys WHERE id = ?", (key_id,))
+            conn.execute("COMMIT")
             return True
+        finally:
+            conn.close()
 
+    def record_usage(self, key_id: str) -> None:
+        """Settle one successful request against the key's quota counter."""
+        conn = self._connect()
+        try:
+            conn.execute(
+                "UPDATE api_keys SET usage_count = usage_count + 1, last_used_at = ? WHERE id = ?",
+                (now_ts(), key_id),
+            )
+        finally:
+            conn.close()
+
+    # ------------------------------------------------------------------ auth
     def verify(
         self,
         raw_key: str | None,
@@ -281,45 +454,87 @@ class ApiKeyManager:
             return None
 
         raw_key = raw_key.strip()
-        # 1. Static environment keys
+        # 1. Static environment keys (trusted, not metered)
         if raw_key in (s.client_api_keys or []):
             env_rec = {"id": "env", "name": "env-static-key", "scopes": ALL_SCOPES}
             if request is not None:
                 request.state.api_key_rec = env_rec
             return env_rec
 
-        # 2. Managed keys
+        # 2. Managed keys: one immediate transaction guards quota + RPM across processes
         kh = _hash_key(raw_key)
-        with self._rw_lock:
-            kid = self._by_hash.get(kh)
-            rec = self._keys.get(kid) if kid else None
+        now = time.time()
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT * FROM api_keys WHERE key_hash = ?", (kh,)).fetchone()
+            rec = _row_to_rec(row) if row else None
             if rec and request is not None:
                 request.state.attempted_key = _public_rec(rec)
-            if not rec or not rec.get("active", False):
+            if not rec or not rec.get("active"):
+                conn.execute("ROLLBACK")
                 raise HTTPException(status_code=401, detail="Invalid or revoked API key")
             if scope and scope not in (rec.get("scopes") or ALL_SCOPES):
+                conn.execute("ROLLBACK")
                 raise HTTPException(status_code=403, detail=f"API key lacks required scope '{scope}'")
             quota = rec.get("quota_total")
             if quota is not None and rec.get("usage_count", 0) >= quota:
+                conn.execute("ROLLBACK")
                 raise HTTPException(status_code=429, detail="API key total quota exceeded")
 
-            # Sliding 60s RPM window
             rpm = int(rec.get("rate_limit_rpm") or 60)
-            now_m = time.monotonic()
-            win = self._windows[kid]
-            while win and (now_m - win[0]) > 60.0:
-                win.popleft()
-            if len(win) >= rpm:
+            cur = conn.execute(
+                "INSERT INTO api_key_hits (key_id, ts) VALUES (?, ?)", (rec["id"], now)
+            )
+            insert_rowid = cur.lastrowid
+            conn.execute(
+                "DELETE FROM api_key_hits WHERE key_id = ? AND ts <= ?",
+                (rec["id"], now - _RPM_WINDOW_SECONDS),
+            )
+            used = conn.execute(
+                "SELECT COUNT(*) AS n FROM api_key_hits WHERE key_id = ? AND ts > ?",
+                (rec["id"], now - _RPM_WINDOW_SECONDS),
+            ).fetchone()["n"]
+            if used > rpm:
+                conn.execute("DELETE FROM api_key_hits WHERE rowid = ?", (insert_rowid,))
+                conn.execute("ROLLBACK")
                 raise HTTPException(status_code=429, detail=f"Rate limit exceeded ({rpm} requests/min)")
-            win.append(now_m)
+            conn.execute("COMMIT")
 
-            rec["usage_count"] = int(rec.get("usage_count") or 0) + 1
-            rec["last_used_at"] = now_ts()
-            self._save_unlocked()
             pub = _public_rec(rec)
             if request is not None:
                 request.state.api_key_rec = pub
             return pub
+        finally:
+            conn.close()
+
+
+class UsageMeterMiddleware:
+    """Settle quota usage only after the response completed successfully (2xx/3xx)."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        state = scope.setdefault("state", {})
+        status = {"code": 0}
+
+        async def _send(message):
+            if message["type"] == "http.response.start":
+                status["code"] = int(message["status"])
+            await send(message)
+
+        await self.app(scope, receive, _send)
+        rec = state.get("api_key_rec") or {}
+        key_id = rec.get("id")
+        if 200 <= status["code"] < 400 and key_id and key_id != "env":
+            try:
+                ApiKeyManager.get().record_usage(str(key_id))
+            except Exception:  # noqa: BLE001 - metering must never break a response
+                log.exception("failed to settle API key usage")
 
 
 def extract_request_key(request: Request) -> str | None:

@@ -13,7 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from ..auth import ApiKeyManager, require_scope, verify_admin
+from ..auth import ApiKeyManager, UsageMeterMiddleware, require_scope, verify_admin
 from .console import TelemetryASGIMiddleware
 from .console import router as console_router
 from .schemas import (
@@ -98,6 +98,7 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+    app.add_middleware(UsageMeterMiddleware)
     app.include_router(console_router)
 
     # ------------------------------------------------------------------ categories
