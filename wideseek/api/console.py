@@ -350,7 +350,7 @@ class TelemetryASGIMiddleware:
 # ------------------------------------------------------------------ Schemas
 class DevLoginIn(BaseModel):
     name: str = "Developer"
-    email: str = "developer@rhdata.cn"
+    email: str = "dev@localhost"
 
 
 class SSOSetupIn(BaseModel):
@@ -507,7 +507,7 @@ async def auth_dev_login(body: DevLoginIn, request: Request):
         raise HTTPException(403, "Developer login is restricted to local loopback peers (127.0.0.1 / localhost)")
 
     db = ConsoleDB.get()
-    clean_email = (body.email or "developer@rhdata.cn").strip()
+    clean_email = (body.email or "dev@localhost").strip()
     clean_name = (body.name or "Developer").strip()
     sub = f"local-dev:{clean_email.lower()}"
     user = db.upsert_user_by_sub(

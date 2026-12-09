@@ -129,7 +129,7 @@ class Orchestrator:
         req.num_results = max(1, min(req.num_results, s.max_results))
         key = req.cache_key()
         cached = None if req.debug else cache_get(key)
-        if cached and req.mode != "fast":
+        if cached:
             resp = SearchResponse(**cached)
             resp.cached = True
             return resp

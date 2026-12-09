@@ -100,7 +100,12 @@ class OIDCClient:
 
     async def discover(self, force: bool = False) -> dict[str, Any]:
         s = get_settings()
-        issuer = (s.oidc_issuer or "https://sso.rhdata.cn/realms/main").rstrip("/")
+        issuer = (s.oidc_issuer or "").strip().rstrip("/")
+        if not issuer:
+            raise HTTPException(
+                status_code=503,
+                detail="OIDC SSO is not configured; set WIDESEEK_OIDC_ISSUER to your Keycloak-compatible realm URL",
+            )
         now = time.time()
         if not force and self._meta_cache and (now - self._meta_ts) < 3600 and self._meta_cache.get("issuer") == issuer:
             return self._meta_cache
@@ -391,8 +396,11 @@ def save_oidc_config_to_env(
 ) -> None:
     """Persist OIDC credentials into project `.env` and hot-reload Settings (restricted to loopback/admin)."""
     env_path = PROJECT_ROOT / ".env"
+    issuer_value = (issuer or get_settings().oidc_issuer or "").strip().rstrip("/")
+    if not issuer_value:
+        raise ValueError("OIDC issuer is required (pass issuer= or set WIDESEEK_OIDC_ISSUER)")
     updates: dict[str, str] = {
-        "OIDC_ISSUER": (issuer or "https://sso.rhdata.cn/realms/main").strip().rstrip("/"),
+        "OIDC_ISSUER": issuer_value,
         "OIDC_CLIENT_ID": client_id.strip(),
     }
     if client_secret is not None:
@@ -424,7 +432,7 @@ def save_oidc_config_to_env(
     if missing:
         if new_lines and new_lines[-1].strip():
             new_lines.append("")
-        new_lines.append("# Renhe Internal OIDC SSO (https://sso.rhdata.cn/docs/)")
+        new_lines.append("# OIDC SSO configuration (Keycloak-compatible)")
         for k in missing:
             new_lines.append(f"{k}={updates[k]}")
 

@@ -64,9 +64,10 @@ class Settings(BaseSettings):
     # cors_allow_origins.
     cors_allow_all: bool = False
 
-    # ------------------------------------------------------------------ OIDC SSO (https://sso.rhdata.cn/docs/)
+    # ------------------------------------------------------------------ OIDC SSO (Keycloak-compatible)
+    # Empty issuer = SSO disabled; nothing is sent to a vendor domain by default.
     oidc_issuer: str = Field(
-        default="https://sso.rhdata.cn/realms/main",
+        default="",
         validation_alias=AliasChoices("WIDESEEK_OIDC_ISSUER", "OIDC_ISSUER", "oidc_issuer"),
     )
     oidc_client_id: str | None = Field(
