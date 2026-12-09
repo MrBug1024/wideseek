@@ -254,7 +254,9 @@ class Settings(BaseSettings):
     # ------------------------------------------------------------------ live crawl / enrichment
     livecrawl_default: str = "fallback"  # never | fallback | preferred
     enrich_top_k: int = 6
-    enrich_time_budget: float = 2.2
+    # Deadline for enrichment fetches; stragglers are cancelled and pages that finished are kept.
+    # The effective budget is min(fetch_timeout, enrich_time_budget), so keep this <= fetch_timeout.
+    enrich_time_budget: float = 3.0
     fetch_timeout: float = 4.0
     fetch_max_bytes: int = 3_000_000
     fetch_concurrency: int = 12

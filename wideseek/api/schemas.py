@@ -35,10 +35,10 @@ class ContentsSpec(BaseModel):
 class SearchRequestIn(BaseModel):
     """Exa-compatible search request (camelCase) with WideSeek extensions (snake_case)."""
 
-    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     query: str
-    num_results: int | None = Field(None, alias="numResults")
+    num_results: int | None = Field(None, ge=1, le=100, alias="numResults")
     category: str | None = None
     include_domains: list[str] | None = Field(None, alias="includeDomains")
     exclude_domains: list[str] | None = Field(None, alias="excludeDomains")
@@ -67,6 +67,22 @@ class SearchRequestIn(BaseModel):
     def _cat(cls, v):
         if isinstance(v, str):
             return normalize_category(v)
+        return v
+
+    @field_validator("mode", "type", mode="before")
+    @classmethod
+    def _mode_whitelist(cls, v):
+        if v is None:
+            return v
+        if not isinstance(v, str) or v.lower() not in ("neural", "keyword", "fast", "auto", "deep"):
+            raise ValueError("mode must be one of: neural, keyword, fast, auto, deep")
+        return v
+
+    @field_validator("pageno")
+    @classmethod
+    def _page_positive(cls, v):
+        if v < 1:
+            raise ValueError("page must be >= 1")
         return v
 
     def to_internal(self):
@@ -101,8 +117,6 @@ class SearchRequestIn(BaseModel):
                 raw_target = self.contents.subpage_target
         target_str = " ".join(raw_target) if isinstance(raw_target, list) else raw_target
         mode = (self.mode or self.type or "auto").lower()
-        if mode not in ("neural", "keyword", "fast", "auto", "deep"):
-            mode = "auto"
         return SearchRequest(
             query=self.query,
             num_results=self.num_results or 10,
@@ -146,6 +160,7 @@ class SearchResponseOut(BaseModel):
     filtered_noise_count: int = Field(0, alias="filteredNoiseCount")
     deep_trace: list[dict] = Field(default_factory=list, alias="deepTrace")
     cached: bool = False
+    cached_latency_ms: int | None = Field(None, alias="cachedLatencyMs")
 
 
 class VisualSearchRequestIn(BaseModel):

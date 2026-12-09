@@ -81,9 +81,12 @@ class SearchRequest:
                 self.strict_filter,
                 self.language,
                 self.pageno,
+                self.use_llm,
+                self.skip_qu_llm,
+                self.livecrawl,
             )
         )
-        return "search:v6:" + hashlib.md5(raw.encode("utf-8")).hexdigest()
+        return "search:v7:" + hashlib.md5(raw.encode("utf-8")).hexdigest()
 
 
 @dataclass
@@ -101,6 +104,7 @@ class SearchResponse:
     filtered_noise_count: int = 0
     deep_trace: list[dict] = field(default_factory=list)
     cached: bool = False
+    cached_latency_ms: int | None = None  # original run latency, kept when this response is a cache hit
 
 
 class Orchestrator:
@@ -132,6 +136,11 @@ class Orchestrator:
         if cached:
             resp = SearchResponse(**cached)
             resp.cached = True
+            # A cache hit takes milliseconds; reporting the first run's latency made clients think
+            # every cached call was slow. Keep the original timing separately.
+            resp.cached_latency_ms = resp.latency_ms
+            resp.latency_ms = int((time.time() - t0) * 1000)
+            resp.timings = {**(resp.timings or {}), "cache_hit": 1}
             return resp
         if req.mode == "deep":
             return await self._deep_search(req, key, t0)
@@ -939,17 +948,41 @@ class Orchestrator:
         except Exception as e:  # noqa: BLE001
             log.debug("mark_indexed skipped: %s", e)
 
+    @staticmethod
+    async def _fetch_pages_with_deadline(urls: list[str], timeout: float) -> list[Any]:
+        """Fetch pages concurrently and keep every page that finished before ``timeout``.
+
+        ``fetch_many`` only resolves once the slowest URL settles, so a single stalled host used to
+        discard the whole batch (every ``includeText`` page came back empty). Per-URL tasks plus
+        ``asyncio.wait`` keep the completed pages and cancel the stragglers instead.
+        """
+        if not urls:
+            return []
+        tasks = [asyncio.create_task(fetch_one(u, timeout=timeout, respect_robots=False)) for u in urls]
+        done, pending = await asyncio.wait(tasks, timeout=timeout)
+        pages: list[Any] = []
+        for task in done:
+            try:
+                page = task.result()
+            except Exception as e:  # noqa: BLE001 - a failed URL must not drop the others
+                log.debug("enrich fetch failed: %s", e)
+                continue
+            if page is not None:
+                pages.append(page)
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+            log.info("enrichment deadline hit: kept %d/%d pages", len(pages), len(urls))
+        return pages
+
     async def _enrich(self, hits: list[SearchHit], timeout: float | None = None) -> None:
         from ..indexing.classifier import CategoryClassifier
 
         s = get_settings()
         urls = [h.url for h in hits]
         budget = min(timeout or s.fetch_timeout, s.enrich_time_budget)
-        try:
-            pages = await asyncio.wait_for(fetch_many(urls, timeout=budget, respect_robots=None), timeout=budget + 0.6)
-        except asyncio.TimeoutError:
-            pages = []
-            log.info("enrichment timed out")
+        pages = await self._fetch_pages_with_deadline(urls, budget)
         by_url = {normalize_url(p.final_url or p.url): p for p in pages}
         clf = CategoryClassifier.get()
         # Extract DOM/text across all fetched pages in parallel across the threadpool
