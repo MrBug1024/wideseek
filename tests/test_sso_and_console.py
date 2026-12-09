@@ -247,6 +247,10 @@ async def test_console_keys_telemetry_requests_and_usage(monkeypatch):
             assert r_html.status_code == 200 and "text/html" in r_html.headers["content-type"]
             assert "swagger-ui" not in r_html.text.lower()
 
-        for blocked_schema_path in ("/openapi.json", "/redoc"):
-            r_schema = await ac.get(blocked_schema_path)
-            assert r_schema.status_code == 404
+        # W-20: the OpenAPI schema is public (SDK contract); ReDoc lives under /api/*,
+        # so the bare /redoc path stays absent.
+        r_schema = await ac.get("/openapi.json")
+        assert r_schema.status_code == 200
+        assert r_schema.json()["info"]["title"] == "WideSeek"
+        r_redoc = await ac.get("/redoc")
+        assert r_redoc.status_code == 404

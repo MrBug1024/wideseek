@@ -89,9 +89,10 @@ def create_app() -> FastAPI:
         title="WideSeek",
         version="0.4.0",
         description="WideSeek Enterprise Search & Agent API",
-        docs_url=None,
-        redoc_url=None,
-        openapi_url=None,
+        # Swagger/ReDoc live under /api/*; /docs stays the SPA documentation page.
+        docs_url="/api/docs",
+        redoc_url="/api/redoc",
+        openapi_url="/openapi.json",
         lifespan=lifespan,
     )
 
