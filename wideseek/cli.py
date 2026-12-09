@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 from pathlib import Path
 from typing import Optional
@@ -19,6 +20,7 @@ app = typer.Typer(
     add_completion=False,
     help=f"WideSeek v{__version__} - self-hosted Exa-style web search & Agent platform",
 )
+log = logging.getLogger("wideseek.cli")
 searxng_app = typer.Typer(help="Manage the bundled SearXNG metasearch instance")
 keys_app = typer.Typer(help="Create, list, and revoke third-party client API keys")
 app.add_typer(searxng_app, name="searxng")
@@ -289,7 +291,7 @@ def seed(max_pages: int = typer.Option(400, help="max pages per run"), concurren
             )
             return
     except Exception:
-        pass
+        log.debug("API delegation failed; falling back to local indexing", exc_info=True)
     from .indexing.pipeline import IndexingPipeline
     from .indexing.seeds import collect, load_seed_files
 

@@ -154,7 +154,7 @@ async def ensure_public_url(url: str) -> str:
     try:
         ipaddress.ip_address(host.split("%")[0])
     except ValueError:
-        pass
+        log.debug("host %r is not an IP literal", host)
     else:
         return checked  # IP literal already validated by check_url_static
     port = parts.port or (443 if parts.scheme.lower() == "https" else 80)

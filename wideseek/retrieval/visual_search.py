@@ -81,7 +81,7 @@ def _parse_dimensions(raw: bytes, mime: str) -> tuple[int | None, int | None]:
                 h = struct.unpack("<H", raw[28:30])[0] & 0x3FFF
                 return int(w), int(h)
     except Exception:
-        pass
+        log.debug("cannot parse webp dimensions", exc_info=True)
     return None, None
 
 
@@ -113,7 +113,7 @@ def _parse_png_text_chunks(raw: bytes) -> dict[str, str]:
                     if ks and vs and len(out) < 12:
                         out[ks] = vs[:300]
                 except Exception:
-                    pass
+                    log.debug("cannot decode an iTXt metadata chunk", exc_info=True)
         elif ctype == b"iTXt" and b"\x00" in data:
             parts = data.split(b"\x00", 5)
             if len(parts) >= 6:
@@ -127,7 +127,7 @@ def _parse_png_text_chunks(raw: bytes) -> dict[str, str]:
                     if ks and vs and len(out) < 12:
                         out[ks] = vs[:300]
                 except Exception:
-                    pass
+                    log.debug("cannot decode a compressed text chunk", exc_info=True)
     return out
 
 
@@ -275,7 +275,7 @@ def _parse_jpeg_exif(raw: bytes) -> dict[str, Any]:
                 if -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0 and (lat != 0.0 or lon != 0.0):
                     out["gps"] = {"lat": round(lat, 6), "lon": round(lon, 6)}
     except Exception:
-        pass
+        log.debug("cannot parse EXIF GPS", exc_info=True)
     return out
 
 

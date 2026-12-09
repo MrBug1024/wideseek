@@ -48,13 +48,24 @@ def _get_fernet() -> Fernet:
     if not secret:
         sec_file = s.data_dir / ".key_vault_secret"
         if sec_file.exists():
-            secret = sec_file.read_text("utf-8").strip()
+            try:
+                secret = sec_file.read_text("utf-8").strip()
+            except OSError:
+                log.error("cannot read key vault secret %s", sec_file, exc_info=True)
         if not secret:
             secret = secrets.token_urlsafe(36)
             try:
                 sec_file.write_text(secret, "utf-8")
-            except Exception:
-                pass
+            except OSError:
+                # Config error, not a degradable path: keys encrypted with this
+                # process-local secret become undecryptable after a restart.
+                log.error(
+                    "cannot persist key vault secret to %s; encrypted API keys will be "
+                    "unreadable after restart (fix data_dir permissions or set "
+                    "WIDESEEK_SESSION_SECRET)",
+                    sec_file,
+                    exc_info=True,
+                )
     digest = hashlib.sha256(secret.encode("utf-8")).digest()
     return Fernet(base64.urlsafe_b64encode(digest))
 
@@ -68,7 +79,8 @@ def _decrypt_raw_key(token: str | None) -> str | None:
         return None
     try:
         return _get_fernet().decrypt(token.encode("ascii")).decode("utf-8")
-    except (InvalidToken, Exception):
+    except (InvalidToken, Exception):  # noqa: BLE001 - corrupted or rotated secret
+        log.warning("cannot decrypt a stored API key (secret rotated or data corrupt)", exc_info=True)
         return None
 
 
@@ -85,7 +97,8 @@ def _row_to_rec(row: sqlite3.Row) -> dict[str, Any]:
     raw_scopes = rec.get("scopes")
     try:
         scopes = json.loads(raw_scopes) if raw_scopes else []
-    except (TypeError, ValueError):
+    except (TypeError, ValueError):  # noqa: BLE001 - corrupt column falls back to all scopes
+        log.debug("invalid scopes JSON for key %s", rec.get("id"), exc_info=True)
         scopes = []
     rec["scopes"] = [s for s in scopes if s in ALL_SCOPES] or list(ALL_SCOPES)
     rec["active"] = bool(rec.get("active"))
@@ -186,7 +199,8 @@ class ApiKeyManager:
                 return
             try:
                 items = json.loads(legacy.read_text("utf-8"))
-            except (OSError, ValueError):
+            except (OSError, ValueError):  # noqa: BLE001 - keep the file for a manual retry
+                log.warning("cannot import legacy key store %s", legacy, exc_info=True)
                 return
             if not isinstance(items, list):
                 return

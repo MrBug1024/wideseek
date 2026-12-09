@@ -156,7 +156,7 @@ class OIDCClient:
                 if kdict.get("kid"):
                     keys_by_kid[kdict["kid"]] = py_jwk.key
             except Exception:
-                continue
+                log.warning("skipping an invalid SSO signing key", exc_info=True)
 
         if not keys_by_kid and first_key is None:
             raise HTTPException(502, "No valid signing keys found in SSO JWKS document")
@@ -250,7 +250,7 @@ class OIDCClient:
                 ej = tok_resp.json()
                 err_detail = ej.get("error_description") or ej.get("error") or err_detail
             except Exception:
-                pass
+                log.debug("SSO error body was not JSON", exc_info=True)
             raise HTTPException(401, f"SSO token exchange failed: {err_detail}")
 
         tokens = tok_resp.json()

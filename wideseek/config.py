@@ -8,6 +8,7 @@ are served by remote OpenAI-compatible APIs — zero AI models run locally.
 """
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Annotated
 
@@ -15,6 +16,7 @@ from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+log = logging.getLogger("wideseek.config")
 
 
 class Settings(BaseSettings):
@@ -428,7 +430,7 @@ def reset_settings() -> None:
                         inst.close()
                     cls._inst = None
         except Exception:
-            pass
+            log.debug("closing a singleton during settings reset failed", exc_info=True)
     try:
         import sys
 
@@ -437,4 +439,4 @@ def reset_settings() -> None:
             cache_mod._cache.close()
             cache_mod._cache = None
     except Exception:
-        pass
+        log.debug("closing the disk cache during settings reset failed", exc_info=True)

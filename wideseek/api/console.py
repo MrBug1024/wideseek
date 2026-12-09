@@ -74,7 +74,7 @@ def _parse_sse_capture(raw_text: str) -> tuple[dict[str, Any], int, str | None]:
             try:
                 ev = json.loads(payload)
             except Exception:
-                continue
+                log.debug("skipping malformed SSE frame", exc_info=True)
             if not isinstance(ev, dict):
                 continue
             # Custom WideSeek SSE events (/agent/chat, /answer)

@@ -48,7 +48,7 @@ async def commoncrawl_urls(domain: str, limit: int = 500, latest: int = 2) -> li
 
                 d = json.loads(line)
             except Exception:
-                continue
+                log.debug("skipping malformed JSONL line", exc_info=True)
             u = d.get("url")
             if not u or not u.startswith("http") or u in seen:
                 continue
@@ -90,7 +90,7 @@ async def sitemap_urls(url: str, limit: int = 1000) -> list[str]:
         try:
             root = ET.fromstring(txt)
         except ET.ParseError:
-            continue
+            log.debug("cannot parse sitemap/sitemapindex XML", exc_info=True)
         locs = [el.text.strip() for el in root.iter() if el.tag.endswith("loc") and el.text]
         if any(el.tag.endswith("sitemapindex") for el in root.iter()):
             queue += [l for l in locs if len(visited) + len(queue) < 50]
@@ -150,12 +150,12 @@ async def discover_commoncrawl_urls_for_query(query: str, limit: int = 20) -> li
             try:
                 txt = await fetch_text(u, timeout=25.0, max_bytes=2_000_000)
             except Exception:
-                continue
+                log.debug("commoncrawl index fetch failed", exc_info=True)
             for line in (txt or "").splitlines()[:limit]:
                 try:
                     import json
 
                     urls.append(json.loads(line)["url"])
                 except Exception:
-                    continue
+                    log.debug("skipping malformed commoncrawl JSONL line", exc_info=True)
     return list(dict.fromkeys(urls))[:limit]

@@ -810,7 +810,7 @@ class Orchestrator:
                 if indexable:
                     IndexingPipeline.get().enqueue_background(indexable, source="deep_search")
             except Exception:
-                pass
+                log.warning("background indexing enqueue failed", exc_info=True)
         return resp
 
     # ------------------------------------------------------------------ helpers
