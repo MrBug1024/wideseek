@@ -168,19 +168,19 @@ class Registry:
 
         # 1. Domain-scoped fast path: only dispatch providers that can serve the requested domains
         if pq.include_domains:
-            wanted = {"searxng", "neural"}
-            doms = [d.lower().lstrip("www.") for d in pq.include_domains]
+            wanted_domains = {"searxng", "neural"}
+            doms = [d.lower().removeprefix("www.") for d in pq.include_domains]
             matched_direct = False
             for d in doms:
                 for suffix, pname in _DOMAIN_PROVIDER_MAP:
                     if d == suffix or d.endswith("." + suffix):
-                        wanted.add(pname)
+                        wanted_domains.add(pname)
                         matched_direct = True
             # Include toutiao only for CJK queries on non-English-only specialty domains
             if has_cjk and not matched_direct:
-                wanted.add("toutiao")
+                wanted_domains.add("toutiao")
             for name in s.providers:
-                if name in wanted:
+                if name in wanted_domains:
                     p = self._build(name)
                     if p:
                         out.append(p)

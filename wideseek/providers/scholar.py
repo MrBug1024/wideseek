@@ -3,12 +3,24 @@ from __future__ import annotations
 
 import logging
 import math
+from datetime import date
 
 from ..http import fetch_json
 from ..models import ParsedQuery, SearchHit
 from .base import SearchProvider, to_iso_date
 
 log = logging.getLogger("wideseek.providers.scholar")
+
+
+def _as_date(value: object) -> date | None:
+    if isinstance(value, date):
+        return value
+    if isinstance(value, str) and value:
+        try:
+            return date.fromisoformat(value[:10])
+        except ValueError:
+            return None
+    return None
 
 
 def _cite_boost(c: int) -> float:
@@ -67,7 +79,10 @@ class SemanticScholarProvider(SearchProvider):
                     source="semantic_scholar",
                     score=max(0.0, 0.7 * (1 - i / max(len(data["data"]), 1)) + 0.3 * _cite_boost(cites)),
                     rank=i,
-                    published_date=to_iso_date(p.get("publicationDate")) or (None if not p.get("year") else f"{p['year']}-01-01"),
+                    published_date=_as_date(
+                        to_iso_date(p.get("publicationDate"))
+                        or (None if not p.get("year") else f"{p['year']}-01-01")
+                    ),
                     category="research paper",
                     author=", ".join(authors[:8]) or None,
                     extra={"citations": cites, "doi": ext.get("DOI"), "arxiv_id": ext.get("ArXiv"), "pdf_url": pdf, "venue": p.get("venue"), "paper_id": p.get("paperId")},

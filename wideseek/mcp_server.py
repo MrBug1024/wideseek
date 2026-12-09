@@ -326,7 +326,7 @@ class MCPDispatcher:
             return await orch.drilldown(
                 str(args["url"]),
                 query=args.get("query"),
-                max_subpages=int(args.get("max_subpages") if args.get("max_subpages") is not None else 4),
+                max_subpages=int(args.get("max_subpages") or 4),
                 include_citations=bool(args.get("include_citations", False)),
                 summarize=bool(args.get("summarize", False)),
             )

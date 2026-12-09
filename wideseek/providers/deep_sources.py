@@ -13,6 +13,8 @@ import asyncio
 import hashlib
 import logging
 import re
+from datetime import UTC
+from typing import Any
 from urllib.parse import quote
 
 from ..cache import cache_get, cache_set
@@ -64,7 +66,7 @@ class JuejinProvider(SearchProvider):
         q = web_query(pq.search_query, max_words=6)
         if not q:
             return []
-        ck = "juejin:v1:" + hashlib.md5(f"{q}:{limit}".encode("utf-8")).hexdigest()
+        ck = "juejin:v1:" + hashlib.md5(f"{q}:{limit}".encode()).hexdigest()
         cached = cache_get(ck)
         if isinstance(cached, list):
             rows = cached
@@ -92,8 +94,10 @@ class JuejinProvider(SearchProvider):
         for i, entry in enumerate(rows):
             if not isinstance(entry, dict):
                 continue
-            model = entry.get("result_model") if isinstance(entry.get("result_model"), dict) else entry
-            info = model.get("article_info") if isinstance(model.get("article_info"), dict) else {}
+            result_model = entry.get("result_model")
+            model: dict[str, Any] = result_model if isinstance(result_model, dict) else entry
+            article_info = model.get("article_info")
+            info: dict[str, Any] = article_info if isinstance(article_info, dict) else {}
             aid = info.get("article_id") or model.get("article_id")
             title = strip_html(info.get("title") or model.get("title") or "").strip()
             brief = strip_html(info.get("brief_content") or model.get("brief_content") or "").strip()
@@ -102,15 +106,16 @@ class JuejinProvider(SearchProvider):
             url = f"https://juejin.cn/post/{aid}"
             if not _passes_anchor_precheck(pq, title, brief, url):
                 continue
-            author = ((model.get("author_user_info") or {}).get("user_name")) if isinstance(model.get("author_user_info"), dict) else None
+            author_info = model.get("author_user_info")
+            author = author_info.get("user_name") if isinstance(author_info, dict) else None
             tags = [t.get("tag_name") for t in (model.get("tags") or []) if isinstance(t, dict) and t.get("tag_name")]
             ctime = info.get("ctime")
             pub = None
             if ctime and str(ctime).isdigit():
-                from datetime import datetime, timezone
+                from datetime import datetime
 
                 try:
-                    pub = datetime.fromtimestamp(int(ctime), tz=timezone.utc).date()
+                    pub = datetime.fromtimestamp(int(ctime), tz=UTC).date()
                 except Exception:
                     pub = None
             diggs = info.get("digg_count") or 0
@@ -347,7 +352,7 @@ class PackageRegistryProvider(SearchProvider):
         if not terms:
             return []
         first_tok = terms.split()[0]
-        tasks = []
+        tasks: list[Any] = []
         want_npm = bool(re.search(r"\b(npm|node|nodejs|typescript|javascript|react|vue|nextjs|vite|@[\w\-]+/[\w\-]+)\b", q_raw, re.I))
         want_rust = bool(re.search(r"\b(rust|cargo|crate|crates|tokio|actix|axum)\b", q_raw, re.I))
         want_py = bool(re.search(r"\b(pip|pypi|python|fastapi|pydantic|vllm|sglang|pytorch|langchain)\b", q_raw, re.I))
@@ -481,7 +486,7 @@ class ArchiveOrgProvider(SearchProvider):
         q = web_query(pq.search_query, max_words=6)
         if not q or len(q) < 3:
             return []
-        ck = "ia:v1:" + hashlib.md5(f"{q}:{limit}".encode("utf-8")).hexdigest()
+        ck = "ia:v1:" + hashlib.md5(f"{q}:{limit}".encode()).hexdigest()
         data = await fetch_json(
             "https://archive.org/advancedsearch.php",
             params={

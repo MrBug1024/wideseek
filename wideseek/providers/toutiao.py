@@ -9,7 +9,8 @@ import hashlib
 import json
 import logging
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+from typing import Any
 
 from ..cache import cache_get, cache_set
 from ..http import get_client, get_stateless_client
@@ -43,7 +44,8 @@ def _extract_toutiao_items(html: str, limit: int) -> list[dict]:
         d = obj.get("data")
         if not isinstance(d, dict):
             continue
-        disp = d.get("display") if isinstance(d.get("display"), dict) else {}
+        display = d.get("display")
+        disp: dict[str, Any] = display if isinstance(display, dict) else {}
 
         # Title
         title = ""
@@ -101,7 +103,7 @@ def _extract_toutiao_items(html: str, limit: int) -> list[dict]:
             tv = d.get(tk)
             if isinstance(tv, (int, float)) and tv > 1_000_000_000:
                 try:
-                    pub = datetime.fromtimestamp(int(tv), tz=timezone.utc).date().isoformat()
+                    pub = datetime.fromtimestamp(int(tv), tz=UTC).date().isoformat()
                     break
                 except Exception:
                     log.debug("invalid toutiao timestamp", exc_info=True)
@@ -138,7 +140,7 @@ class ToutiaoProvider(SearchProvider):
         q = web_query(pq.search_query, max_words=8)
         if pq.include_domains and len(pq.include_domains) <= 2:
             q = f"{q} {' '.join(d.replace('www.', '') for d in pq.include_domains)}"
-        ck = "tt:v2:" + hashlib.md5(f"{q}:{limit}".encode("utf-8")).hexdigest()
+        ck = "tt:v2:" + hashlib.md5(f"{q}:{limit}".encode()).hexdigest()
         cached = cache_get(ck)
         if isinstance(cached, list):
             items = cached

@@ -598,17 +598,17 @@ class ApiKeyManager:
 class UsageMeterMiddleware:
     """Settle quota usage only after the response completed successfully (2xx/3xx)."""
 
-    def __init__(self, app):
+    def __init__(self, app: Any) -> None:
         self.app = app
 
-    async def __call__(self, scope, receive, send):
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
         state = scope.setdefault("state", {})
         status = {"code": 0}
 
-        async def _send(message):
+        async def _send(message: dict[str, Any]) -> None:
             if message["type"] == "http.response.start":
                 status["code"] = int(message["status"])
             await send(message)
@@ -638,7 +638,7 @@ def extract_request_key(request: Request) -> str | None:
     return None
 
 
-def require_scope(scope: str):
+def require_scope(scope: str) -> Any:
     """FastAPI dependency enforcing API key validation, scopes, RPM limits, or active SSO Playground session."""
 
     async def _dep(request: Request) -> dict[str, Any] | None:

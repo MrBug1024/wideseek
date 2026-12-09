@@ -8,6 +8,7 @@ import hashlib
 import logging
 import time
 from dataclasses import dataclass, field
+from datetime import date
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -319,9 +320,9 @@ class Orchestrator:
                 if drill_list:
                     fps = dig_res[-1]
                     if isinstance(fps, list):
-                        ok_pairs = [(u_c, fp) for u_c, fp in zip(drill_list, fps) if fp.ok]
+                        ok_pairs = [(u_c, fp) for u_c, fp in zip(drill_list, fps, strict=True) if fp.ok]
                         exs = await asyncio.gather(*(asyncio.to_thread(extract_page, fp) for _, fp in ok_pairs))
-                        for (u_c, fp), ex in zip(ok_pairs, exs):
+                        for (u_c, fp), ex in zip(ok_pairs, exs, strict=True):
                             if not ex.ok:
                                 continue
                             fu = fp.final_url or u_c
@@ -680,7 +681,7 @@ class Orchestrator:
             hop2_tasks.append(fetch_many(drill_urls, timeout=5.0, respect_robots=None))
         if hop2_tasks:
             hop2_res = await asyncio.gather(*hop2_tasks, return_exceptions=True)
-            for idx, fq in enumerate(followup_queries):
+            for idx, _fq in enumerate(followup_queries):
                 res_d = hop2_res[idx]
                 if isinstance(res_d, dict):
                     for src, rows in res_d.items():
@@ -688,7 +689,7 @@ class Orchestrator:
             if drill_urls:
                 fps = hop2_res[-1]
                 if isinstance(fps, list):
-                    for u_c, fp in zip(drill_urls, fps):
+                    for u_c, fp in zip(drill_urls, fps, strict=True):
                         if not fp.ok:
                             continue
                         ex = await asyncio.to_thread(extract_page, fp)
@@ -865,7 +866,7 @@ class Orchestrator:
                 return p.name, await asyncio.wait_for(coro, timeout=cap)
             except asyncio.CancelledError:
                 return p.name, []
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 log.warning("provider %s timed out", p.name)
                 return p.name, []
             except Exception as e:  # noqa: BLE001
@@ -996,7 +997,7 @@ class Orchestrator:
             if ok_fps
             else []
         )
-        ex_by_idx = {idx_h: (fp, ex) for (idx_h, fp), ex in zip(ok_fps, extracted_list)}
+        ex_by_idx = {idx_h: (fp, ex) for (idx_h, fp), ex in zip(ok_fps, extracted_list, strict=True)}
 
         for idx_h, h in enumerate(hits):
             pair = ex_by_idx.get(idx_h)
@@ -1007,7 +1008,12 @@ class Orchestrator:
                     if not h.title or len(h.title) < 4:
                         h.title = ex.title
                     h.author = h.author or ex.author
-                    h.published_date = h.published_date or ex.published_date
+                    if h.published_date is None and ex.published_date is not None:
+                        h.published_date = (
+                            ex.published_date
+                            if isinstance(ex.published_date, date)
+                            else parse_date(str(ex.published_date))
+                        )
                     h.lang = h.lang or ex.lang
                     ex_media = ex.compact_media()
                     if ex_media:
@@ -1210,7 +1216,7 @@ class Orchestrator:
             return
         pages = await fetch_many(urls, timeout=4.5, respect_robots=None)
         sub_out: list[dict[str, Any]] = []
-        for u, fp in zip(urls, pages):
+        for u, fp in zip(urls, pages, strict=True):
             if not fp.ok:
                 continue
             ex = await asyncio.to_thread(extract_page, fp)
@@ -1318,7 +1324,7 @@ class Orchestrator:
             child_urls = [p["url"] for p in picked if p.get("url")]
             if child_urls:
                 child_fps = await fetch_many(child_urls, timeout=6.0, respect_robots=None)
-                for u_child, cfp in zip(child_urls, child_fps):
+                for u_child, cfp in zip(child_urls, child_fps, strict=True):
                     if not cfp.ok:
                         continue
                     cex = await asyncio.to_thread(extract_page, cfp)
@@ -1466,7 +1472,7 @@ class Orchestrator:
                 missing.append(u)
         if missing:
             pages = await fetch_many(missing, respect_robots=None)
-            for u, fp in zip(missing, pages):
+            for u, fp in zip(missing, pages, strict=True):
                 if not fp.ok:
                     pl = await asyncio.to_thread(store.get_page, u)
                     if pl:

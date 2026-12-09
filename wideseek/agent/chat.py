@@ -21,7 +21,8 @@ import json
 import logging
 import re
 import time
-from typing import Any, AsyncIterator
+from collections.abc import AsyncIterator
+from typing import Any
 
 from ..config import get_settings
 from ..llm.client import LLMClient
@@ -281,7 +282,11 @@ def _parse_tool_args(raw: str | dict[str, Any]) -> dict[str, Any]:
 
 
 def _aggregate_assets(results: list[dict[str, Any]]) -> tuple[dict[str, list[dict]], list[dict]]:
-    images, videos, audios, files, citations = [], [], [], [], []
+    images: list[dict[str, Any]] = []
+    videos: list[dict[str, Any]] = []
+    audios: list[dict[str, Any]] = []
+    files: list[dict[str, Any]] = []
+    citations: list[dict[str, Any]] = []
     seen_img, seen_vid, seen_aud, seen_file, seen_cite = set(), set(), set(), set(), set()
 
     for idx, r in enumerate(results, 1):
@@ -778,8 +783,8 @@ class SearchAgent:
             ms = int((time.time() - t0) * 1000)
             log.warning("agent tool %s failed: %s", name, e)
             if name == "read_webpage":
-                obs = {"error": str(e)[:300], "url": args.get("url"), "hint": _UNREADABLE_HINT}
-                return json.dumps(obs, ensure_ascii=False), {"summary": "该页面无法自动读取（登录/访问限制/反爬验证），已提示 Agent 换源", "count": 0, "ms": ms, "failed": True}
+                err_obs = {"error": str(e)[:300], "url": args.get("url"), "hint": _UNREADABLE_HINT}
+                return json.dumps(err_obs, ensure_ascii=False), {"summary": "该页面无法自动读取（登录/访问限制/反爬验证），已提示 Agent 换源", "count": 0, "ms": ms, "failed": True}
             return json.dumps({"error": str(e)[:300]}, ensure_ascii=False), {"summary": f"调用失败：{str(e)[:60]}", "count": 0, "ms": ms, "failed": True}
 
     async def stream_turn(
@@ -1070,11 +1075,11 @@ class SearchAgent:
                     for idx in to_run
                 )
             )
-            ran_by_idx = dict(zip(to_run, ran))
+            ran_by_idx = dict(zip(to_run, ran, strict=True))
             exec_results = [ran_by_idx.get(i) or skipped[i] for i in range(len(parsed_calls))]
             added_sources = len(pool.items) - prev_pool_count
 
-            for pc, (_obs, meta) in zip(parsed_calls, exec_results):
+            for pc, (_obs, meta) in zip(parsed_calls, exec_results, strict=True):
                 if pc["name"] == "read_webpage" and meta.get("failed"):
                     u = str(pc["args"].get("url") or "")
                     dom = _domain_of(u)
@@ -1155,7 +1160,7 @@ class SearchAgent:
                         "minimal new information. Stop calling tools and write the complete final answer with [N] citations now."
                     )
 
-            for idx_pc, (pc, (obs_str, meta)) in enumerate(zip(parsed_calls, exec_results)):
+            for idx_pc, (pc, (obs_str, meta)) in enumerate(zip(parsed_calls, exec_results, strict=True)):
                 if idx_pc in drift_notes:
                     dn = drift_notes[idx_pc]
                     try:
@@ -1305,7 +1310,7 @@ class SearchAgent:
     async def run_once(
         self,
         messages: list[dict[str, Any]],
-        **kwargs,
+        **kwargs: Any,
     ) -> dict[str, Any]:
         answer_parts: list[str] = []
         sources: list[dict[str, Any]] = []

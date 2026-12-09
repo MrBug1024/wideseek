@@ -30,7 +30,7 @@ class WikipediaProvider(SearchProvider):
         q = web_query(pq.search_query, max_words=6)
         if not q:
             return []
-        ck = f"wiki:{lang}:" + hashlib.md5(f"{q}:{limit}".encode("utf-8")).hexdigest()
+        ck = f"wiki:{lang}:" + hashlib.md5(f"{q}:{limit}".encode()).hexdigest()
         data = await fetch_json(
             f"https://{lang}.wikipedia.org/w/api.php",
             params={

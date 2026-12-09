@@ -83,7 +83,10 @@ class RemoteEmbedder:
         return f"Instruct: {_QUERY_INSTRUCTION}\nQuery: {q}" if self._is_qwen3 else q
 
     def _embed_batch(self, batch: list[str]) -> np.ndarray:
-        resp = self.client.embeddings.create(model=self.model_name, input=batch)
+        model = self.model_name
+        if not model:
+            raise RuntimeError("embedding model is not configured")
+        resp = self.client.embeddings.create(model=model, input=batch)
         rows = [item.embedding for item in sorted(resp.data, key=lambda d: d.index)]
         arr = np.asarray(rows, dtype=np.float32)
         if self._dim is None and arr.ndim == 2:

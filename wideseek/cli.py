@@ -6,7 +6,6 @@ import json
 import logging
 import time
 from pathlib import Path
-from typing import Optional
 
 import typer
 from rich.console import Console
@@ -39,7 +38,7 @@ def serve(
     port: int = typer.Option(None, help="port"),
     reload: bool = typer.Option(False, help="uvicorn reload (dev)"),
     with_searxng: bool = typer.Option(True, help="also start SearXNG if not running"),
-    require_auth: Optional[bool] = typer.Option(None, help="override WIDESEEK_AUTH_REQUIRED"),
+    require_auth: bool | None = typer.Option(None, help="override WIDESEEK_AUTH_REQUIRED"),
 ):
     """Run the WideSeek API + Agent UI + HTTP MCP server (+ SearXNG)."""
     import os
@@ -66,8 +65,8 @@ def serve(
 
 @app.command()
 def mcp(
-    server_url: Optional[str] = typer.Option(None, help="optional remote WideSeek server URL to proxy to"),
-    api_key: Optional[str] = typer.Option(None, help="client API key (wsk_...) when proxying to a remote server"),
+    server_url: str | None = typer.Option(None, help="optional remote WideSeek server URL to proxy to"),
+    api_key: str | None = typer.Option(None, help="client API key (wsk_...) when proxying to a remote server"),
 ):
     """Run the WideSeek MCP server over stdio (for Claude Desktop, Cursor, Antigravity, etc.)."""
     from .mcp_server import run_stdio_server
@@ -80,7 +79,7 @@ def mcp(
 def keys_create(
     name: str = typer.Argument(..., help="label for the third-party client/app"),
     rpm: int = typer.Option(60, help="rate limit in requests per minute"),
-    quota: Optional[int] = typer.Option(None, help="optional total request quota"),
+    quota: int | None = typer.Option(None, help="optional total request quota"),
 ):
     """Issue a new third-party client API key (wsk_...)."""
     from .auth import ApiKeyManager
@@ -178,7 +177,7 @@ def sx_query(q: str = typer.Argument(...), categories: str = typer.Option("gener
 @app.command()
 def models(
     check: bool = typer.Option(True, help="verify completion connectivity & measure latency"),
-    model: Optional[str] = typer.Option(None, help="override model ID for the check"),
+    model: str | None = typer.Option(None, help="override model ID for the check"),
 ):
     """Inspect remote AI model catalog (WIDESEEK_MODEL_CATALOG_URL) and verify connectivity."""
     setup_logging("WARNING")
@@ -227,11 +226,11 @@ def categories():
 # --------------------------------------------------------------------------- index & seed
 @app.command()
 def index(
-    urls: Optional[list[str]] = typer.Option(None, help="URL(s) to index"),
-    file: Optional[Path] = typer.Option(None, help="text file with one URL per line"),
-    feed: Optional[list[str]] = typer.Option(None, help="RSS/Atom feed URL(s)"),
-    domain: Optional[str] = typer.Option(None, help="domain to crawl via Common Crawl index + sitemap"),
-    sitemap: Optional[str] = typer.Option(None, help="sitemap / site root"),
+    urls: list[str] | None = typer.Option(None, help="URL(s) to index"),
+    file: Path | None = typer.Option(None, help="text file with one URL per line"),
+    feed: list[str] | None = typer.Option(None, help="RSS/Atom feed URL(s)"),
+    domain: str | None = typer.Option(None, help="domain to crawl via Common Crawl index + sitemap"),
+    sitemap: str | None = typer.Option(None, help="sitemap / site root"),
     max_pages: int = typer.Option(200),
     force: bool = typer.Option(False, help="re-index even if present"),
     concurrency: int = typer.Option(12),
@@ -338,7 +337,7 @@ def search(
     query: str = typer.Argument(...),
     n: int = typer.Option(10, "--num", "-n"),
     mode: str = typer.Option("auto", help="auto|neural|keyword|fast"),
-    category: Optional[str] = typer.Option(None),
+    category: str | None = typer.Option(None),
     text: bool = typer.Option(False, help="show extracted text"),
     debug: bool = typer.Option(False),
 ):
@@ -397,7 +396,7 @@ def search(
 @app.command()
 def drilldown(
     url: str = typer.Argument(..., help="URL to inspect in depth"),
-    query: Optional[str] = typer.Option(None, "--query", "-q", help="optional focus query"),
+    query: str | None = typer.Option(None, "--query", "-q", help="optional focus query"),
     subpages: int = typer.Option(4, help="number of child subpages to crawl"),
     summarize: bool = typer.Option(False, help="generate an AI deep-dive summary"),
 ):
@@ -424,7 +423,7 @@ def drilldown(
 def answer(
     query: str = typer.Argument(...),
     n: int = typer.Option(6, "--num", "-n"),
-    model: Optional[str] = typer.Option(None, help="override remote model ID"),
+    model: str | None = typer.Option(None, help="override remote model ID"),
 ):
     """Search and generate a cited RAG answer using the remote AI server."""
     setup_logging("WARNING")
@@ -449,7 +448,7 @@ def eval_(
     mode: str = typer.Option("auto"),
     top_k: int = typer.Option(10),
     judge: bool = typer.Option(False, help="use LLM-as-judge if configured"),
-    cases: Optional[Path] = typer.Option(None),
+    cases: Path | None = typer.Option(None),
 ):
     """Run the golden-set evaluation."""
     setup_logging("WARNING")

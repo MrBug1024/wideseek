@@ -39,7 +39,7 @@ class StackExchangeProvider(SearchProvider):
                 break
         if not q:
             return []
-        ck = "soapi:v1:" + hashlib.md5(f"{q}:{limit}".encode("utf-8")).hexdigest()
+        ck = "soapi:v1:" + hashlib.md5(f"{q}:{limit}".encode()).hexdigest()
         data = await fetch_json(
             "https://api.stackexchange.com/2.3/search/advanced",
             params={
@@ -99,7 +99,7 @@ class CsdnProvider(SearchProvider):
         q = web_query(pq.search_query, max_words=6)
         if not q:
             return []
-        ck = "csdn:v1:" + hashlib.md5(f"{q}:{limit}".encode("utf-8")).hexdigest()
+        ck = "csdn:v1:" + hashlib.md5(f"{q}:{limit}".encode()).hexdigest()
         data = await fetch_json(
             "https://so.csdn.net/api/v3/search",
             params={"q": q, "t": "blog", "p": 1, "platform": "pc"},
@@ -158,7 +158,7 @@ class GoogleNewsProvider(SearchProvider):
             return []
         has_cjk = bool(re.search(r"[\u4e00-\u9fff]", q))
         hl, gl, ceid = ("zh-CN", "CN", "CN:zh-Hans") if has_cjk else ("en-US", "US", "US:en")
-        ck = f"gnews:{hl}:" + hashlib.md5(f"{q}:{limit}".encode("utf-8")).hexdigest()
+        ck = f"gnews:{hl}:" + hashlib.md5(f"{q}:{limit}".encode()).hexdigest()
         cached = cache_get(ck)
         if isinstance(cached, list):
             items = cached

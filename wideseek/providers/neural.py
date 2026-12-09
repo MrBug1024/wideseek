@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+from typing import Any
 
 from ..models import ParsedQuery, SearchHit
 from .base import SearchProvider
@@ -28,7 +29,7 @@ class NeuralProvider(SearchProvider):
     async def search(self, pq: ParsedQuery, limit: int) -> list[SearchHit]:
         from ..indexing.store import to_hit
 
-        flt_kw = {}
+        flt_kw: dict[str, Any] = {}
         if pq.category and pq.category != "general":
             flt_kw["category"] = pq.category
         if pq.include_domains:

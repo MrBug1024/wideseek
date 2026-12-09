@@ -48,7 +48,9 @@ class DedupIndex:
                 self.url_of = d["url_of"]
             except Exception:
                 log.warning("dedup index corrupted, starting fresh")
-                self.__init__(self.path, self.threshold)
+                self.lsh = MinHashLSH(threshold=self.threshold, num_perm=64)
+                self.hashes = {}
+                self.url_of = {}
 
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)

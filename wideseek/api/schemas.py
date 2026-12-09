@@ -9,19 +9,19 @@ from ..models import normalize_category
 
 
 class ContentOptions(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
     max_characters: int | None = Field(None, alias="maxCharacters")
 
 
 class HighlightsOptions(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
     max_characters: int | None = Field(None, alias="maxCharacters")
     query: str | None = None
     num_sentences: int | None = Field(None, alias="numSentences")
 
 
 class ContentsSpec(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
     text: ContentOptions | bool | None = None
     highlights: HighlightsOptions | bool | None = None
     summary: bool | None = None
@@ -166,7 +166,7 @@ class SearchResponseOut(BaseModel):
 class VisualSearchRequestIn(BaseModel):
     """Photo / Visual Deep Search request (accepts base64 data URL or remote image URL)."""
 
-    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
     image_base64: str | None = Field(None, alias="imageBase64")
     image_url: str | None = Field(None, alias="imageUrl")
     query: str | None = None
@@ -177,7 +177,7 @@ class VisualSearchRequestIn(BaseModel):
 
 
 class FindSimilarRequestIn(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
     url: str | None = None
     text: str | None = None
     num_results: int | None = Field(None, alias="numResults")
@@ -188,7 +188,7 @@ class FindSimilarRequestIn(BaseModel):
 
 
 class ContentsRequestIn(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
     urls: list[str]
     text: ContentOptions | bool | None = True
     highlights: HighlightsOptions | bool | None = None
@@ -200,7 +200,7 @@ class ContentsRequestIn(BaseModel):
 
 
 class DrilldownRequestIn(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
     url: str
     query: str | None = None
     max_subpages: int = Field(5, alias="maxSubpages")
@@ -211,7 +211,7 @@ class DrilldownRequestIn(BaseModel):
 
 
 class AnswerRequestIn(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
     query: str
     num_results: int | None = Field(None, alias="numResults")
     stream: bool = Field(
@@ -231,7 +231,7 @@ class AnswerRequestIn(BaseModel):
 
 
 class AgentMessageIn(BaseModel):
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="forbid")
     role: str
     content: str = ""
     images: list[str] | None = None
@@ -239,7 +239,7 @@ class AgentMessageIn(BaseModel):
 
 
 class AgentChatRequestIn(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
     messages: list[AgentMessageIn]
     category: str | None = None
     include_domains: list[str] | None = Field(None, alias="includeDomains")
@@ -257,7 +257,7 @@ class AgentChatRequestIn(BaseModel):
 class ChatCompletionsRequestIn(BaseModel):
     """OpenAI-compatible /v1/chat/completions schema backed by the WideSeek Search Agent."""
 
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="forbid")
     model: str = "wideseek-agent"
     messages: list[dict[str, Any]]
     stream: bool = False
@@ -268,7 +268,7 @@ class ChatCompletionsRequestIn(BaseModel):
 
 
 class ApiKeyCreateIn(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
     name: str
     rate_limit_rpm: int = Field(60, alias="rateLimitRpm")
     quota_total: int | None = Field(None, alias="quotaTotal")
@@ -276,7 +276,7 @@ class ApiKeyCreateIn(BaseModel):
 
 
 class IndexRequestIn(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
     urls: list[str] | None = None
     sitemap: str | None = None
     rss: list[str] | None = None
@@ -295,6 +295,8 @@ class IndexTaskOut(BaseModel):
 
 
 class EvalCase(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
     query: str
     relevant_urls: list[str] = Field(default_factory=list)
     preferred_domains: list[str] = Field(default_factory=list)
@@ -304,7 +306,7 @@ class EvalCase(BaseModel):
 
 
 class EvalRunRequestIn(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
     mode: str = "auto"
     top_k: int = 10
     judge: bool = False

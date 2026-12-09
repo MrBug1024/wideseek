@@ -630,7 +630,7 @@ class SearchHit:
     def norm_url(self) -> str:
         return normalize_url(self.url)
 
-    def merge(self, other: "SearchHit") -> None:
+    def merge(self, other: SearchHit) -> None:
         """Merge duplicate hits (same normalised URL) coming from different providers."""
         if not self.title and other.title:
             self.title = other.title

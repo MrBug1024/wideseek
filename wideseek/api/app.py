@@ -21,10 +21,12 @@ from .schemas import (
     AnswerRequestIn,
     ApiKeyCreateIn,
     ChatCompletionsRequestIn,
+    ContentOptions,
     ContentsRequestIn,
     DrilldownRequestIn,
     EvalRunRequestIn,
     FindSimilarRequestIn,
+    HighlightsOptions,
     IndexRequestIn,
     IndexTaskOut,
     SearchRequestIn,
@@ -211,12 +213,12 @@ def create_app() -> FastAPI:
             raise HTTPException(400, "urls is required")
         text_max = None
         with_text = bool(body.text)
-        if hasattr(body.text, "max_characters") and body.text.max_characters:
+        if isinstance(body.text, ContentOptions) and body.text.max_characters:
             text_max = body.text.max_characters
         hl_query, hl_max, with_hl = None, None, bool(body.highlights)
-        if hasattr(body.highlights, "max_characters") and body.highlights.max_characters:
+        if isinstance(body.highlights, HighlightsOptions) and body.highlights.max_characters:
             hl_max = body.highlights.max_characters
-        if hasattr(body.highlights, "query") and body.highlights.query:
+        if isinstance(body.highlights, HighlightsOptions) and body.highlights.query:
             hl_query = body.highlights.query
         sub_target = (
             " ".join(body.subpage_target) if isinstance(body.subpage_target, list) else body.subpage_target
@@ -235,7 +237,7 @@ def create_app() -> FastAPI:
         )
         # Exa contract: statuses[i] describes results[i]; id is the URL the caller sent.
         statuses: list[dict[str, str]] = []
-        for requested, item in zip(urls, out):
+        for requested, item in zip(urls, out, strict=True):
             err = item.get("error")
             entry: dict[str, str] = {"id": requested, "status": "error" if err else "success"}
             if err:
@@ -461,7 +463,7 @@ def create_app() -> FastAPI:
                     try:
                         msg = await asyncio.wait_for(q.get(), timeout=15.0)
                         yield f"event: message\ndata: {json.dumps(msg, ensure_ascii=False)}\n\n"
-                    except asyncio.TimeoutError:
+                    except TimeoutError:
                         yield ": keepalive\n\n"
             finally:
                 mcp_hub.remove(sid)
@@ -789,6 +791,7 @@ def create_app() -> FastAPI:
         @app.get("/templates", response_class=HTMLResponse, include_in_schema=False)
         @app.get("/playground/{subpage}", response_class=HTMLResponse, include_in_schema=False)
         async def spa_entry(subpage: str | None = None):
+            _ = subpage  # path param kept for FastAPI routing; the SPA reads location.pathname
             return _render_spa()
 
         @app.get("/favicon.ico", include_in_schema=False)

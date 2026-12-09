@@ -12,6 +12,7 @@ import datetime as dt
 import logging
 import threading
 from dataclasses import dataclass, field
+from typing import Any
 
 from qdrant_client import QdrantClient, models
 from qdrant_client.models import FieldCondition, Filter, MatchAny, MatchValue, Range, SparseVector
@@ -90,9 +91,12 @@ class VectorStore:
     def _collection_dense_dim(self, name: str) -> int | None:
         info = self.client.get_collection(name)
         vecs = info.config.params.vectors
-        if isinstance(vecs, dict) and "dense" in vecs:
-            return int(vecs["dense"].size)
-        if hasattr(vecs, "size") and vecs.size:
+        if isinstance(vecs, dict):
+            dense = vecs.get("dense")
+            if dense is not None:
+                return int(dense.size)
+            return None
+        if vecs is not None:
             return int(vecs.size)
         return None
 
@@ -214,7 +218,7 @@ class VectorStore:
         )
         page_points, chunk_points = [], []
         ci = 0
-        for idx, (d, sp) in enumerate(zip(docs, sparse_pages)):
+        for idx, (d, sp) in enumerate(zip(docs, sparse_pages, strict=True)):
             pid = stable_uuid("page", d.url)
             ts = now_ts()
             published_ts = None
@@ -314,11 +318,14 @@ class VectorStore:
 
     def get_pages(self, urls: list[str]) -> dict[str, dict]:
         ids = [stable_uuid("page", u) for u in urls]
-        out = {}
+        out: dict[str, dict] = {}
         for i in range(0, len(ids), 64):
             try:
                 for p in self.client.retrieve(PAGES, ids=ids[i : i + 64], with_payload=True):
-                    out[payload_url(p.payload)] = p.payload
+                    payload = p.payload
+                    if not isinstance(payload, dict):
+                        continue
+                    out[payload_url(payload)] = payload
             except Exception as e:  # noqa: BLE001
                 log.debug("get_pages failed: %s", e)
         return out
@@ -334,7 +341,8 @@ class VectorStore:
         start_ts: int | None = None,
         end_ts: int | None = None,
     ) -> Filter | None:
-        must, must_not = [], []
+        must: list[Any] = []
+        must_not: list[Any] = []
         if include_domains:
             must.append(FieldCondition(key="site", match=MatchAny(any=[d.lower().replace("www.", "") for d in include_domains])))
         if exclude_domains:
@@ -417,7 +425,7 @@ class VectorStore:
         return out[:limit]
 
     def stats(self) -> dict:
-        out = {"mode": self.mode, "vector_mode": self.vector_mode}
+        out: dict[str, Any] = {"mode": self.mode, "vector_mode": self.vector_mode}
         for c in (PAGES, CHUNKS):
             try:
                 info = self.client.get_collection(c)

@@ -16,7 +16,7 @@ from ..net_guard import BlockedURLError, ensure_public_url, safe_get
 from ..utils import sha1_hex
 
 log = logging.getLogger("wideseek.fetcher")
-_roster: dict[str, tuple[float, robotparser.RobotFileParser | None]] = {}
+_roster: dict[str, tuple[float, robotparser.RobotFileParser]] = {}
 _roster_lock = asyncio.Lock()
 _RobotTTL = 3600 * 6
 
@@ -86,7 +86,6 @@ async def _allowed_by_robots(url: str, ua: str) -> bool:
                         rp.parse([])
                 except Exception:
                     rp.parse([])
-                rp.last_checked = time.time()
                 _roster[origin] = (now, rp)
     try:
         return rp.can_fetch(ua, url)
@@ -218,7 +217,7 @@ async def fetch_rendered_dom(url: str, *, timeout: float = 12.0) -> FetchedPage 
         )
         try:
             stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             proc.kill()
             return None
         if not stdout or len(stdout) < 300:

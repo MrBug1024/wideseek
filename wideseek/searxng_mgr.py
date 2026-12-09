@@ -36,7 +36,7 @@ def env_python() -> Path | None:
         p = Path(prefix)
         root = p.parent.parent if p.parent.name == "envs" else p
         candidates.append(root / "envs" / ENV_NAME / exe_rel)
-    for p in (
+    for base in (
         "D:/anaconda3",
         "D:/miniconda3",
         "C:/ProgramData/anaconda3",
@@ -45,7 +45,7 @@ def env_python() -> Path | None:
         os.path.expanduser("~/miniconda3"),
         "/opt/conda",
     ):
-        candidates.append(Path(p) / "envs" / ENV_NAME / exe_rel)
+        candidates.append(Path(base) / "envs" / ENV_NAME / exe_rel)
     for c in candidates:
         if c.exists():
             return c

@@ -94,7 +94,7 @@ _HARD_FILTER_CATS = {"research paper", "github", "pdf", "video", "patent", "data
 def is_corp_directory_domain(url_or_dom: str) -> bool:
     if _CORP_URL_RE.search(url_or_dom or ""):
         return True
-    dom = url_domain(url_or_dom) if "://" in url_or_dom else url_or_dom.lower().lstrip("www.")
+    dom = url_domain(url_or_dom) if "://" in url_or_dom else url_or_dom.lower().removeprefix("www.")
     return any(dom == d or dom.endswith("." + d) for d in CORP_DIRECTORY_DOMAINS)
 
 

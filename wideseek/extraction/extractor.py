@@ -74,11 +74,11 @@ class Extracted:
 def _meta(html: str, *names: str) -> str | None:
     for n in names:
         m = re.search(
-            r'<meta[^>]+(?:name|property)=["\']%s["\'][^>]*content=["\']([^"\']+)["\']' % re.escape(n),
+            rf'<meta[^>]+(?:name|property)=["\']{re.escape(n)}["\'][^>]*content=["\']([^"\']+)["\']',
             html,
             re.I,
         ) or re.search(
-            r'<meta[^>]+content=["\']([^"\']+)["\'][^>]*(?:name|property)=["\']%s["\']' % re.escape(n),
+            rf'<meta[^>]+content=["\']([^"\']+)["\'][^>]*(?:name|property)=["\']{re.escape(n)}["\']',
             html,
             re.I,
         )
@@ -376,7 +376,7 @@ def extract_pdf(fp: FetchedPage) -> Extracted:
         from pypdf import PdfReader
 
         reader = PdfReader(io.BytesIO(fp.body))
-        meta = reader.metadata or {}
+        meta: Any = reader.metadata or {}
         ex.title = str(meta.get("/Title") or "").strip()
         ex.author = _clean_author(meta.author) if hasattr(meta, "author") else _clean_author(meta.get("/Author"))
         ex.extra["pdf_pages"] = len(reader.pages)
@@ -436,7 +436,7 @@ def extract_html(fp: FetchedPage) -> Extracted:
             deduplicate=True,
             target_language=None,
         )
-        if doc is not None:
+        if doc is not None and not isinstance(doc, dict):
             ex.title = (doc.title or "").strip()
             ex.text = (doc.text or "").strip()
             ex.author = doc.author
