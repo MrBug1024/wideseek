@@ -1,0 +1,34 @@
+name: ci
+
+on:
+  push:
+    branches: [master, "fix/**"]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Install locked dev environment
+        run: uv sync --frozen --extra dev
+
+      - name: Smoke import
+        run: uv run python -c "import wideseek, wideseek.api.app; print('import ok')"
+
+      - name: Lint
+        run: uv run ruff check .
+
+      - name: Test
+        run: uv run pytest -q

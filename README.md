@@ -21,16 +21,19 @@ cp .env.example .env
 python -m wideseek.cli models
 python -m wideseek.cli categories
 
-# 3) 首次初始化 SearXNG 元搜索层（可选）
+# 3) 首次初始化 SearXNG 元搜索层（强烈建议，见下方说明）
 python -m wideseek.cli searxng setup
 
-# 4) 启动完整平台（API + 多轮 Agent Web UI + HTTP MCP）
+# 4) 启动完整平台（API + 多轮 Agent Web UI + HTTP MCP，默认端口 8000）
 python -m wideseek.cli serve
 ```
 
+> **SearXNG 不是“可选项”而是主检索源**：多数类目（通用/新闻/学术/技术等）依赖它；未初始化时只剩少量 fallback provider（如 arXiv、GitHub），搜索质量与覆盖率会明显下降。端口默认 `8000`，可用 `WIDESEEK_PORT` 或 `wideseek serve --port` 修改。
+
 启动后访问：
 - **多轮对话 Agent 体验台**：`http://127.0.0.1:8000`
-- **交互式 API 文档 (Swagger)**：`http://127.0.0.1:8000/docs`
+- **交互式 API 文档 (Swagger)**：`http://127.0.0.1:8000/api/docs`（OpenAPI schema：`/openapi.json`）
+- **SPA 使用文档**：`http://127.0.0.1:8000/docs`
 - **远程 MCP 端点**：`http://127.0.0.1:8000/mcp`（Streamable HTTP）或 `http://127.0.0.1:8000/mcp/sse`
 
 ---

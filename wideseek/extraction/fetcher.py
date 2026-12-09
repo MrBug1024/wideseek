@@ -12,6 +12,7 @@ from urllib.parse import urljoin, urlsplit
 from ..cache import cache_get, cache_set
 from ..config import get_settings
 from ..http import get_client
+from ..net_guard import BlockedURLError, ensure_public_url, safe_get
 from ..utils import sha1_hex
 
 log = logging.getLogger("wideseek.fetcher")
@@ -76,7 +77,9 @@ async def _allowed_by_robots(url: str, ua: str) -> bool:
                 rp = robotparser.RobotFileParser()
                 try:
                     client = await get_client()
-                    r = await client.get(urljoin(origin, "/robots.txt"), timeout=4.0, headers={"User-Agent": ua})
+                    r = await safe_get(
+                        client, urljoin(origin, "/robots.txt"), timeout=4.0, headers={"User-Agent": ua}, first_hop_validated=True
+                    )
                     if r.status_code == 200:
                         rp.parse(r.text.splitlines())
                     else:
@@ -99,6 +102,13 @@ async def fetch_many(urls: list[str], *, concurrency: int | None = None, timeout
 
 async def fetch_one(url: str, *, sem: asyncio.Semaphore | None = None, timeout: float | None = None, respect_robots: bool | None = None, use_cache: bool = True) -> FetchedPage:
     s = get_settings()
+    # SSRF guard: validate before the cache is consulted so a stale/poisoned entry can never
+    # be the only thing standing between a caller and an internal page.
+    try:
+        await ensure_public_url(url)
+    except BlockedURLError as e:
+        log.info("blocked fetch %s: %s", url, e)
+        return FetchedPage(url=url, error=f"blocked: {e}"[:200])
     key = "page:" + sha1_hex(url)
     if use_cache:
         hit = cache_get(key)
@@ -119,9 +129,9 @@ async def fetch_one(url: str, *, sem: asyncio.Semaphore | None = None, timeout: 
     try:
         if sem:
             async with sem:
-                r = await client.get(url, timeout=timeout or s.fetch_timeout)
+                r = await safe_get(client, url, timeout=timeout or s.fetch_timeout, first_hop_validated=True)
         else:
-            r = await client.get(url, timeout=timeout or s.fetch_timeout)
+            r = await safe_get(client, url, timeout=timeout or s.fetch_timeout, first_hop_validated=True)
         fp.status = r.status_code
         fp.final_url = str(r.url)
         fp.headers = dict(r.headers)
@@ -130,6 +140,8 @@ async def fetch_one(url: str, *, sem: asyncio.Semaphore | None = None, timeout: 
         if len(body) > s.fetch_max_bytes:
             body = body[: s.fetch_max_bytes]
         fp.body = body
+    except BlockedURLError as e:
+        fp.error = f"blocked: {e}"[:200]
     except Exception as e:  # noqa: BLE001
         fp.error = f"{type(e).__name__}: {e}"[:200]
     fp.elapsed = time.time() - t0
@@ -177,6 +189,15 @@ async def fetch_rendered_dom(url: str, *, timeout: float = 12.0) -> FetchedPage 
 
     Strictly limited to normal public JS-rendered pages; never solves or bypasses challenges/CAPTCHAs.
     """
+    try:
+        await ensure_public_url(url)
+    except BlockedURLError as e:
+        log.info("blocked headless render %s: %s", url, e)
+        return None
+    s = get_settings()
+    if s.respect_robots and not await _allowed_by_robots(url, s.fetch_user_agent):
+        log.debug("robots.txt disallows headless render %s", url)
+        return None
     browser = _find_local_browser()
     if not browser:
         return None

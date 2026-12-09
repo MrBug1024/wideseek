@@ -26,7 +26,7 @@ def to_iso_date(s: str | None):
         dt = parsedate_to_datetime(s)
         return dt.date()
     except Exception:
-        pass
+        log.debug("RFC 2822 date parse failed; falling back", exc_info=True)
     return parse_date(s)
 
 

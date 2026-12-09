@@ -94,7 +94,7 @@ def _jsonld(html: str) -> dict:
         try:
             data = json.loads(m.group(1).strip())
         except Exception:
-            continue
+            log.debug("skipping invalid ld+json block", exc_info=True)
         items = data if isinstance(data, list) else [data]
         if isinstance(data, dict) and "@graph" in data and isinstance(data["@graph"], list):
             items = data["@graph"]
@@ -403,7 +403,7 @@ def extract_pdf(fp: FetchedPage) -> Extracted:
                             target_list = ex.links["subpages"] if dom == base_dom else ex.links["citations"]
                             target_list.append({"url": uri, "title": uri, "domain": dom, "category": guess_category(uri)})
             except Exception:
-                pass
+                log.debug("failed to collect a citation link", exc_info=True)
             if sum(len(x) for x in pages) > 60_000:
                 break
         ex.text = re.sub(r"[ \t]+", " ", "\n".join(pages)).strip()
@@ -466,7 +466,7 @@ def extract_html(fp: FetchedPage) -> Extracted:
                     ex.text = txt
                     ex.method = "lxml"
         except Exception:
-            pass
+            log.debug("lxml body extraction failed", exc_info=True)
         if len(ex.text) < 200:
             txt = strip_html(re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", html, flags=re.S | re.I))
             if len(txt) > 200:

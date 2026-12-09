@@ -13,7 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from ..auth import ApiKeyManager, require_scope, verify_admin
+from ..auth import ApiKeyManager, UsageMeterMiddleware, require_scope, verify_admin
 from .console import TelemetryASGIMiddleware
 from .console import router as console_router
 from .schemas import (
@@ -35,6 +35,11 @@ from .schemas import (
 log = logging.getLogger("wideseek.api")
 _tasks: dict[str, dict] = {}
 _MAX_TASKS = 200
+
+
+def _internal_error(code: str, *, message: str = "internal error", status: int = 500) -> HTTPException:
+    """Client-safe error envelope: exception details stay in the server log (W-13)."""
+    return HTTPException(status_code=status, detail={"code": code, "message": message})
 
 
 def _record_task(task_id: str, state: dict) -> None:
@@ -78,26 +83,42 @@ async def lifespan(app: FastAPI):
 
 
 def create_app() -> FastAPI:
-    from ..config import PROJECT_ROOT
+    from ..config import PROJECT_ROOT, get_settings
 
     app = FastAPI(
         title="WideSeek",
         version="0.4.0",
         description="WideSeek Enterprise Search & Agent API",
-        docs_url=None,
-        redoc_url=None,
-        openapi_url=None,
+        # Swagger/ReDoc live under /api/*; /docs stays the SPA documentation page.
+        docs_url="/api/docs",
+        redoc_url="/api/redoc",
+        openapi_url="/openapi.json",
         lifespan=lifespan,
     )
 
     app.add_middleware(TelemetryASGIMiddleware)
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+    s = get_settings()
+    cors_origins = [o.strip() for o in (s.cors_allow_origins or []) if o.strip()]
+    if s.cors_allow_all:
+        # Anonymous public API: wildcard origin without credentials (the browser
+        # spec forbids "*" + allow_credentials, and credentialed cookies would be
+        # leaked to every site).
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=["*"],
+            allow_credentials=False,
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
+    elif cors_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=cors_origins,
+            allow_credentials=True,
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
+    app.add_middleware(UsageMeterMiddleware)
     app.include_router(console_router)
 
     # ------------------------------------------------------------------ categories
@@ -120,7 +141,7 @@ def create_app() -> FastAPI:
             resp = await Orchestrator.get().search(body.to_internal())
         except Exception as e:  # noqa: BLE001
             log.exception("search failed")
-            raise HTTPException(500, f"search failed: {e}") from e
+            raise _internal_error("search_failed", message="search failed") from e
         out = SearchResponseOut.model_validate({**resp.__dict__, "cached": resp.cached})
         return JSONResponse(content=json.loads(out.model_dump_json(by_alias=True)))
 
@@ -147,7 +168,7 @@ def create_app() -> FastAPI:
             raise HTTPException(412, str(e)) from e
         except Exception as e:  # noqa: BLE001
             log.exception("visual search failed")
-            raise HTTPException(500, f"visual search failed: {e}") from e
+            raise _internal_error("visual_search_failed", message="visual search failed") from e
 
     @app.post("/findSimilar", include_in_schema=False)
     @app.post("/v1/findSimilar", include_in_schema=False)
@@ -183,6 +204,11 @@ def create_app() -> FastAPI:
             raise HTTPException(400, "urls is required")
         if len(body.urls) > 100:
             raise HTTPException(400, "max 100 urls per request")
+        # Exa returns one result per requested URL, in request order. Dedupe first so the
+        # response stays 1:1 with the input instead of silently collapsing duplicates.
+        urls = list(dict.fromkeys(u.strip() for u in body.urls if u and u.strip()))
+        if not urls:
+            raise HTTPException(400, "urls is required")
         text_max = None
         with_text = bool(body.text)
         if hasattr(body.text, "max_characters") and body.text.max_characters:
@@ -196,7 +222,7 @@ def create_app() -> FastAPI:
             " ".join(body.subpage_target) if isinstance(body.subpage_target, list) else body.subpage_target
         )
         out = await Orchestrator.get().contents(
-            body.urls,
+            urls,
             text_max_chars=text_max or hl_max,
             highlights_query=hl_query,
             livecrawl=body.livecrawl,
@@ -207,7 +233,15 @@ def create_app() -> FastAPI:
             subpages=body.subpages,
             subpage_target=sub_target,
         )
-        return {"statuses": [None if not o.get("error") else "failed" for o in out], "results": out}
+        # Exa contract: statuses[i] describes results[i]; id is the URL the caller sent.
+        statuses: list[dict[str, str]] = []
+        for requested, item in zip(urls, out):
+            err = item.get("error")
+            entry: dict[str, str] = {"id": requested, "status": "error" if err else "success"}
+            if err:
+                entry["error"] = str(err)
+            statuses.append(entry)
+        return {"statuses": statuses, "results": out}
 
     @app.post("/drilldown")
     @app.post("/v1/drilldown", include_in_schema=False)
@@ -230,7 +264,7 @@ def create_app() -> FastAPI:
             raise HTTPException(400, str(e)) from e
         except Exception as e:  # noqa: BLE001
             log.exception("drilldown failed")
-            raise HTTPException(500, f"drilldown failed: {e}") from e
+            raise _internal_error("drilldown_failed", message="drilldown failed") from e
 
     # ------------------------------------------------------------------ answer (single-turn RAG)
     @app.post("/answer")
@@ -501,7 +535,10 @@ def create_app() -> FastAPI:
                 models = await client.discover_models(force=False)
                 return {"object": "list", "configured": True, **diag, "models": models, "data": models}
             except Exception as e:  # noqa: BLE001
-                raise HTTPException(502, f"remote model ping failed: {e}") from e
+                log.exception("remote model ping failed")
+                raise _internal_error(
+                    "model_ping_failed", message="remote model ping failed", status=502
+                ) from e
         models = await client.discover_models(force=refresh)
         data_list = [{"id": "wideseek-agent", "object": "model", "owned_by": "wideseek"}] + [
             {"id": m["id"], "object": "model", "owned_by": m.get("owned_by") or "remote"} for m in models
@@ -560,9 +597,9 @@ def create_app() -> FastAPI:
                     task_id,
                     {"status": "done", "report": {**rep.dict(), "elapsed_total": round(time.time() - t0, 2)}},
                 )
-            except Exception as e:  # noqa: BLE001
+            except Exception:  # noqa: BLE001
                 log.exception("index task failed")
-                _record_task(task_id, {"status": "error", "report": {"error": str(e)}})
+                _record_task(task_id, {"status": "error", "report": {"error": "index task failed"}})
 
         if body.wait:
             await run()
@@ -631,25 +668,17 @@ def create_app() -> FastAPI:
 
     @app.get("/health")
     async def health():
+        # Unauthenticated liveness endpoint: expose status only, never upstream URLs or keys.
         from ..config import get_settings
-        from ..llm.client import LLMClient
         from ..providers.registry import Registry
 
         s = get_settings()
-        active_model = LLMClient.get().model if s.llm_configured else None
         out = {
             "status": "ok",
             "version": "0.4.0",
             "auth_required": s.auth_required,
-            "searxng": {"url": s.searxng_url, "enabled": s.searxng_enabled},
-            "llm": s.llm_configured,
-            "ai": {
-                "configured": s.llm_configured,
-                "base_url": s.llm_base_url,
-                "model_catalog_url": s.model_catalog_url,
-                "active_model": active_model,
-                "api_key_set": bool(s.api_key),
-            },
+            "searxng": {"enabled": s.searxng_enabled},
+            "llm": {"configured": s.llm_configured},
             "mcp": {"http": "/mcp", "sse": "/mcp/sse"},
             "providers": {},
         }
@@ -658,12 +687,7 @@ def create_app() -> FastAPI:
                 t = time.time()
                 ok = await p.health()
                 out["providers"]["searxng"] = {"ok": ok, "ms": int((time.time() - t) * 1000)}
-        try:
-            from ..indexing.pipeline import IndexingPipeline
-
-            out["store"] = IndexingPipeline.get().store.stats()
-        except Exception as e:  # noqa: BLE001
-            out["store"] = {"error": str(e)[:100]}
+        # No index-size counters here: /health is unauthenticated and must stay a liveness probe.
         return out
 
     @app.get("/stats")
@@ -683,12 +707,12 @@ def create_app() -> FastAPI:
             active_model = client.model
             catalog_models = [m["id"] for m in catalog]
         out = {
-            "providers": Registry.get().describe(),
+            # Whitelist provider metadata: describe() includes upstream URLs we do not expose here.
+            "providers": [
+                {k: v for k, v in p.items() if k in ("name", "vertical")} for p in Registry.get().describe()
+            ],
             "categories_count": len(CATEGORIES),
-            "auth": {
-                "required": s.auth_required,
-                "managed_keys_count": len(ApiKeyManager.get().list_keys()),
-            },
+            "auth": {"required": s.auth_required},
             "mcp": {"streamable_http": "/mcp", "sse": "/mcp/sse"},
             "settings": {
                 "embedding_model": s.embedding_model,
@@ -700,11 +724,8 @@ def create_app() -> FastAPI:
                 ),
                 "livecrawl_default": s.livecrawl_default,
                 "index_on_search": s.index_on_search,
-                "searxng_url": s.searxng_url,
                 "llm": {
                     "configured": s.llm_configured,
-                    "base_url": s.llm_base_url,
-                    "model_catalog_url": s.model_catalog_url,
                     "model": active_model,
                     "catalog_models": catalog_models,
                     "query_understanding": s.llm_query_understanding,
@@ -718,7 +739,8 @@ def create_app() -> FastAPI:
 
             out["store"] = IndexingPipeline.get().store.stats()
         except Exception as e:  # noqa: BLE001
-            out["store"] = {"error": str(e)[:100]}
+            log.warning("store stats failed: %s", e)
+            out["store"] = {"error": "store unavailable"}
         return out
 
     @app.get("/providers")
@@ -741,7 +763,7 @@ def create_app() -> FastAPI:
             )
         except Exception as e:  # noqa: BLE001
             log.exception("eval failed")
-            raise HTTPException(500, str(e)) from e
+            raise _internal_error("eval_failed", message="eval failed") from e
 
     # ------------------------------------------------------------------ UI & Exa-style SPA routes
     web_dir = PROJECT_ROOT / "web"

@@ -48,11 +48,16 @@ def request_origin(request: Request) -> str:
 
 
 def is_loopback_request(request: Request) -> bool:
+    """True only when the transport peer is itself loopback.
+
+    ``X-Forwarded-For`` is deliberately ignored: behind a reverse proxy the peer is the proxy
+    (usually 127.0.0.1), so honouring a client-controlled header would let any proxied caller
+    reach loopback-only endpoints (admin takeover via /auth/dev-login). If loopback-only routes
+    must be reached through a proxy, run uvicorn with ``--proxy-headers --forwarded-allow-ips=<proxy-ip>``
+    so that uvicorn rewrites ``request.client`` from trusted headers; do not trust XFF here.
+    """
     client_host = (request.client.host if request.client else "") or ""
-    fwd = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
-    if fwd and fwd not in ("127.0.0.1", "::1", "localhost"):
-        return False
-    return client_host in ("127.0.0.1", "::1", "localhost", "testclient", "")
+    return client_host in ("127.0.0.1", "::1", "localhost", "testclient")
 
 
 def sanitize_next_path(next_path: str | None) -> str:
@@ -95,7 +100,12 @@ class OIDCClient:
 
     async def discover(self, force: bool = False) -> dict[str, Any]:
         s = get_settings()
-        issuer = (s.oidc_issuer or "https://sso.rhdata.cn/realms/main").rstrip("/")
+        issuer = (s.oidc_issuer or "").strip().rstrip("/")
+        if not issuer:
+            raise HTTPException(
+                status_code=503,
+                detail="OIDC SSO is not configured; set WIDESEEK_OIDC_ISSUER to your Keycloak-compatible realm URL",
+            )
         now = time.time()
         if not force and self._meta_cache and (now - self._meta_ts) < 3600 and self._meta_cache.get("issuer") == issuer:
             return self._meta_cache
@@ -151,7 +161,7 @@ class OIDCClient:
                 if kdict.get("kid"):
                     keys_by_kid[kdict["kid"]] = py_jwk.key
             except Exception:
-                continue
+                log.warning("skipping an invalid SSO signing key", exc_info=True)
 
         if not keys_by_kid and first_key is None:
             raise HTTPException(502, "No valid signing keys found in SSO JWKS document")
@@ -245,7 +255,7 @@ class OIDCClient:
                 ej = tok_resp.json()
                 err_detail = ej.get("error_description") or ej.get("error") or err_detail
             except Exception:
-                pass
+                log.debug("SSO error body was not JSON", exc_info=True)
             raise HTTPException(401, f"SSO token exchange failed: {err_detail}")
 
         tokens = tok_resp.json()
@@ -386,8 +396,11 @@ def save_oidc_config_to_env(
 ) -> None:
     """Persist OIDC credentials into project `.env` and hot-reload Settings (restricted to loopback/admin)."""
     env_path = PROJECT_ROOT / ".env"
+    issuer_value = (issuer or get_settings().oidc_issuer or "").strip().rstrip("/")
+    if not issuer_value:
+        raise ValueError("OIDC issuer is required (pass issuer= or set WIDESEEK_OIDC_ISSUER)")
     updates: dict[str, str] = {
-        "OIDC_ISSUER": (issuer or "https://sso.rhdata.cn/realms/main").strip().rstrip("/"),
+        "OIDC_ISSUER": issuer_value,
         "OIDC_CLIENT_ID": client_id.strip(),
     }
     if client_secret is not None:
@@ -419,7 +432,7 @@ def save_oidc_config_to_env(
     if missing:
         if new_lines and new_lines[-1].strip():
             new_lines.append("")
-        new_lines.append("# Renhe Internal OIDC SSO (https://sso.rhdata.cn/docs/)")
+        new_lines.append("# OIDC SSO configuration (Keycloak-compatible)")
         for k in missing:
             new_lines.append(f"{k}={updates[k]}")
 
