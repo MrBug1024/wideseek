@@ -439,7 +439,7 @@ async def run_stdio_server(server_url: str | None = None, api_key: str | None = 
         try:
             msg = json.loads(line)
         except json.JSONDecodeError:
-            continue
+            log.debug("skipping malformed MCP stdio line", exc_info=True)
         resp = await dispatcher.handle_message(msg)
         if resp is not None:
             sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")

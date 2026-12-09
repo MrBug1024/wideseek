@@ -146,6 +146,8 @@ async def test_renhe_oidc_sso_pkce_jwks_login_and_logout(monkeypatch, respx_mock
 
 async def test_console_keys_telemetry_requests_and_usage(monkeypatch):
     monkeypatch.setenv("WIDESEEK_AUTH_REQUIRED", "true")
+    # Dev login is opt-in since W-02; this test drives the loopback dev-login flow on purpose.
+    monkeypatch.setenv("WIDESEEK_DEV_LOGIN_ENABLED", "true")
     reset_settings()
 
     async def fake_search(self, req):
@@ -245,6 +247,10 @@ async def test_console_keys_telemetry_requests_and_usage(monkeypatch):
             assert r_html.status_code == 200 and "text/html" in r_html.headers["content-type"]
             assert "swagger-ui" not in r_html.text.lower()
 
-        for blocked_schema_path in ("/openapi.json", "/redoc"):
-            r_schema = await ac.get(blocked_schema_path)
-            assert r_schema.status_code == 404
+        # W-20: the OpenAPI schema is public (SDK contract); ReDoc lives under /api/*,
+        # so the bare /redoc path stays absent.
+        r_schema = await ac.get("/openapi.json")
+        assert r_schema.status_code == 200
+        assert r_schema.json()["info"]["title"] == "WideSeek"
+        r_redoc = await ac.get("/redoc")
+        assert r_redoc.status_code == 404

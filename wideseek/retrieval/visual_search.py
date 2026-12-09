@@ -17,6 +17,7 @@ from ..config import get_settings
 from ..http import get_client
 from ..llm.client import LLMClient
 from ..models import ParsedQuery, SearchHit
+from ..net_guard import safe_get
 from ..utils import normalize_url
 
 log = logging.getLogger("wideseek.visual")
@@ -80,7 +81,7 @@ def _parse_dimensions(raw: bytes, mime: str) -> tuple[int | None, int | None]:
                 h = struct.unpack("<H", raw[28:30])[0] & 0x3FFF
                 return int(w), int(h)
     except Exception:
-        pass
+        log.debug("cannot parse webp dimensions", exc_info=True)
     return None, None
 
 
@@ -112,7 +113,7 @@ def _parse_png_text_chunks(raw: bytes) -> dict[str, str]:
                     if ks and vs and len(out) < 12:
                         out[ks] = vs[:300]
                 except Exception:
-                    pass
+                    log.debug("cannot decode an iTXt metadata chunk", exc_info=True)
         elif ctype == b"iTXt" and b"\x00" in data:
             parts = data.split(b"\x00", 5)
             if len(parts) >= 6:
@@ -126,7 +127,7 @@ def _parse_png_text_chunks(raw: bytes) -> dict[str, str]:
                     if ks and vs and len(out) < 12:
                         out[ks] = vs[:300]
                 except Exception:
-                    pass
+                    log.debug("cannot decode a compressed text chunk", exc_info=True)
     return out
 
 
@@ -274,7 +275,7 @@ def _parse_jpeg_exif(raw: bytes) -> dict[str, Any]:
                 if -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0 and (lat != 0.0 or lon != 0.0):
                     out["gps"] = {"lat": round(lat, 6), "lon": round(lon, 6)}
     except Exception:
-        pass
+        log.debug("cannot parse EXIF GPS", exc_info=True)
     return out
 
 
@@ -336,7 +337,7 @@ async def load_image_input(
         if not src_url.startswith(("http://", "https://")):
             raise ValueError("image_url must start with http:// or https://")
         client = await get_client()
-        r = await client.get(src_url, timeout=12.0)
+        r = await safe_get(client, src_url, timeout=12.0)
         if r.status_code >= 400 or not r.content:
             raise ValueError(f"Failed to fetch image URL (HTTP {r.status_code})")
         raw = r.content[:_MAX_IMAGE_BYTES]

@@ -21,6 +21,8 @@ for _tlog in ("trafilatura", "trafilatura.core", "trafilatura.utils", "courlan",
     logging.getLogger(_tlog).setLevel(logging.CRITICAL)
 logging.getLogger("jieba").setLevel(logging.ERROR)
 
+_log = logging.getLogger("wideseek.utils")
+
 
 def setup_logging(level: str = "INFO") -> None:
     root = logging.getLogger()
@@ -164,7 +166,7 @@ def parse_date(s: str | None) -> date | None:
         dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
         return dt.date()
     except ValueError:
-        pass
+        _log.debug("date %r is not ISO formatted; trying CJK formats", s)
     m = re.match(r"(\d{4})[/.年](\d{1,2})[/.月](\d{1,2})", s)
     if m:
         try:

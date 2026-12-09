@@ -8,12 +8,15 @@ are served by remote OpenAI-compatible APIs — zero AI models run locally.
 """
 from __future__ import annotations
 
+import logging
 from pathlib import Path
+from typing import Annotated
 
 from pydantic import AliasChoices, Field, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+log = logging.getLogger("wideseek.config")
 
 
 class Settings(BaseSettings):
@@ -41,13 +44,30 @@ class Settings(BaseSettings):
     host: str = "127.0.0.1"
     port: int = 8000
     log_level: str = "INFO"
-    auth_required: bool = False  # True = require valid wsk_... client API key on API/MCP calls
-    client_api_keys: list[str] = Field(default_factory=list)  # static client keys (comma-separated env supported)
+    # Secure by default: API/MCP calls need a valid wsk_... key or an authenticated console session.
+    # Turn off explicitly for local development: `wideseek serve --no-require-auth` (or WIDESEEK_AUTH_REQUIRED=false).
+    auth_required: bool = True
+    client_api_keys: Annotated[list[str], NoDecode] = Field(default_factory=list)  # comma-separated env
+    # Static keys are server-to-server credentials: they now share the managed-key guardrails
+    # (scope whitelist, sliding-window RPM and optional total quota) instead of bypassing them.
+    client_api_key_scopes: Annotated[list[str], NoDecode] = Field(default_factory=list)  # empty = every scope
+    client_api_key_rate_limit_rpm: int = 600  # per static key, 60s window; 0 = unlimited
+    client_api_key_quota_total: int = 0  # total requests per static key; 0 = unlimited
     admin_key: str | None = None  # optional admin token for /admin/keys management endpoints
 
-    # ------------------------------------------------------------------ OIDC SSO (https://sso.rhdata.cn/docs/)
+    # ------------------------------------------------------------------ CORS
+    # Explicit browser origins allowed to call the API with credentials (cookies).
+    # Empty = no cross-origin middleware at all (same-origin UI only).
+    cors_allow_origins: Annotated[list[str], NoDecode] = Field(default_factory=list)
+    # Anonymous wildcard mode: any origin may call the public API, but credentials
+    # (cookies/Authorization from the browser) are NOT shared - never combine with
+    # cors_allow_origins.
+    cors_allow_all: bool = False
+
+    # ------------------------------------------------------------------ OIDC SSO (Keycloak-compatible)
+    # Empty issuer = SSO disabled; nothing is sent to a vendor domain by default.
     oidc_issuer: str = Field(
-        default="https://sso.rhdata.cn/realms/main",
+        default="",
         validation_alias=AliasChoices("WIDESEEK_OIDC_ISSUER", "OIDC_ISSUER", "oidc_issuer"),
     )
     oidc_client_id: str | None = Field(
@@ -77,7 +97,12 @@ class Settings(BaseSettings):
     session_secret: str | None = None
     session_cookie_name: str = "wideseek_session"
     session_ttl_seconds: int = 3600 * 24 * 7
-    dev_login_enabled: bool = True
+    # Trust X-Forwarded-Proto for the cookie Secure flag. Off by default: the header is
+    # client-controlled unless a reverse proxy strips/overwrites it. Prefer running
+    # uvicorn with ``--proxy-headers --forwarded-allow-ips=<proxy-ip>`` instead.
+    trust_forwarded_proto: bool = False
+    # Off by default: dev login mints an admin session for any email and must be opt-in.
+    dev_login_enabled: bool = False
 
     # ------------------------------------------------------------------ metasearch (SearXNG)
     searxng_enabled: bool = True
@@ -239,7 +264,18 @@ class Settings(BaseSettings):
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
         "Chrome/126.0 Safari/537.36 WideSeekBot/0.3 (+https://github.com/wideseek)"
     )
+    # Honour robots.txt on every fetch path (API search, contents, drilldown, rendered DOM,
+    # indexing). Parsed files are cached per origin for 6h; an unreachable robots.txt allows
+    # the fetch. Set WIDESEEK_RESPECT_ROBOTS=false for owned/authorised crawl targets.
     respect_robots: bool = True
+    # SSRF guard (net_guard): only public destinations on allowlisted ports are fetched.
+    # Set fetch_allow_private_hosts=true for intranet deployments that must index internal hosts.
+    fetch_allow_private_hosts: bool = False
+    fetch_allowed_ports: Annotated[list[int], NoDecode] = Field(default_factory=lambda: [80, 443])
+    # Transparent proxies with fake-IP DNS (Clash/Mihomo TUN etc.) resolve every public host
+    # into a reserved range such as 198.18.0.0/15. List those ranges here so the SSRF guard
+    # treats them as proxy-mapped public traffic; loopback/private peers are still rejected.
+    fetch_trusted_resolver_cidrs: Annotated[list[str], NoDecode] = Field(default_factory=list)
     text_max_chars_default: int = 3000
     highlight_max_chars: int = 300
     cache_ttl_search: int = 3600 * 12
@@ -258,12 +294,29 @@ class Settings(BaseSettings):
     # ------------------------------------------------------------------ eval
     eval_dir: Path = PROJECT_ROOT / "wideseek" / "eval" / "golden"
 
-    @field_validator("searxng_categories", "client_api_keys", mode="before")
+    @field_validator(
+        "searxng_categories",
+        "client_api_keys",
+        "client_api_key_scopes",
+        "cors_allow_origins",
+        "fetch_allowed_ports",
+        "fetch_trusted_resolver_cidrs",
+        mode="before",
+    )
     @classmethod
     def _split(cls, v):
         if isinstance(v, str):
             return [x.strip() for x in v.split(",") if x.strip()]
         return v
+
+    @model_validator(mode="after")
+    def _validate_cors(self) -> Settings:
+        if self.cors_allow_all and self.cors_allow_origins:
+            raise ValueError(
+                "cors_allow_all and cors_allow_origins are mutually exclusive: "
+                "a wildcard origin cannot be combined with credentialed origins"
+            )
+        return self
 
     @model_validator(mode="after")
     def _sync_ai_endpoints(self) -> Settings:
@@ -384,7 +437,7 @@ def reset_settings() -> None:
                         inst.close()
                     cls._inst = None
         except Exception:
-            pass
+            log.debug("closing a singleton during settings reset failed", exc_info=True)
     try:
         import sys
 
@@ -393,4 +446,4 @@ def reset_settings() -> None:
             cache_mod._cache.close()
             cache_mod._cache = None
     except Exception:
-        pass
+        log.debug("closing the disk cache during settings reset failed", exc_info=True)

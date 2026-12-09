@@ -214,7 +214,10 @@ class AnswerRequestIn(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
     query: str
     num_results: int | None = Field(None, alias="numResults")
-    stream: bool = True
+    stream: bool = Field(
+        False,
+        description="Stream tokens as SSE. Defaults to false (single JSON answer, OpenAI-compatible).",
+    )
     include_domains: list[str] | None = Field(None, alias="includeDomains")
     category: str | None = None
     model: str | None = None

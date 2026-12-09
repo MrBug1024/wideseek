@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import logging
 import secrets
 import sqlite3
 import threading
@@ -15,6 +16,8 @@ from pathlib import Path
 from typing import Any
 
 from .config import get_settings
+
+log = logging.getLogger("wideseek.db")
 
 ENDPOINT_META: dict[str, dict[str, str]] = {
     "search": {"label": "Search", "color": "#1840ed"},
@@ -103,7 +106,8 @@ def sanitize_payload(obj: Any, max_chars: int = 24000) -> str:
     try:
         scrubbed = _scrub(obj)
         txt = json.dumps(scrubbed, ensure_ascii=False)
-    except Exception:
+    except Exception:  # noqa: BLE001 - payload logging must never raise
+        log.debug("failed to scrub payload; storing raw preview instead", exc_info=True)
         txt = json.dumps({"raw": str(obj)[: max_chars - 64]}, ensure_ascii=False)
     if len(txt) > max_chars:
         txt = json.dumps(
@@ -143,8 +147,8 @@ class ConsoleDB:
         with self._lock:
             try:
                 self._conn.close()
-            except Exception:
-                pass
+            except Exception:  # noqa: BLE001 - shutdown path
+                log.debug("closing ConsoleDB connection failed", exc_info=True)
 
     def _init_schema(self) -> None:
         self._conn.executescript(
@@ -225,7 +229,8 @@ class ConsoleDB:
         d = dict(row)
         try:
             d["roles"] = json.loads(d.pop("roles_json", "[]") or "[]")
-        except Exception:
+        except Exception:  # noqa: BLE001 - corrupt row should not break login
+            log.warning("invalid roles_json for user %s; using empty roles", d.get("id"), exc_info=True)
             d["roles"] = []
         d["email_verified"] = bool(d.get("email_verified"))
         return d
@@ -613,7 +618,8 @@ class ConsoleDB:
             if raw:
                 try:
                     d[dst_k] = json.loads(raw)
-                except Exception:
+                except Exception:  # noqa: BLE001 - keep the raw string for diagnostics
+                    log.debug("invalid %s JSON for request %s", dst_k, request_id, exc_info=True)
                     d[dst_k] = raw
             else:
                 d[dst_k] = None
@@ -633,11 +639,12 @@ class ConsoleDB:
         try:
             end_d = dt.date.fromisoformat(end_date) if end_date else today
         except ValueError:
+            log.warning("invalid end_date %r; using today", end_date)
             end_d = today
         try:
             start_d = dt.date.fromisoformat(start_date) if start_date else (end_d - dt.timedelta(days=29))
         except ValueError:
-            start_d = end_d - dt.timedelta(days=29)
+            log.warning("invalid start_date %r; using 30-day window", start_date)
         if start_d > end_d:
             start_d, end_d = end_d, start_d
 

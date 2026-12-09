@@ -1171,7 +1171,7 @@ class SearchAgent:
                             )
                             obs_str = json.dumps(payload, ensure_ascii=False)
                     except Exception:  # noqa: BLE001
-                        pass
+                        log.debug("cannot render sanitized tool observation", exc_info=True)
                     meta = {
                         **meta,
                         "guard": dn["action"],

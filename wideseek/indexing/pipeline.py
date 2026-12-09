@@ -244,7 +244,7 @@ class IndexingPipeline:
                 pl = await asyncio.to_thread(self.store.get_page, u)
                 if pl and pl.get("text"):
                     continue
-                await self.index_urls([u], source=src, respect_robots=False)
+                await self.index_urls([u], source=src, respect_robots=None)
             except Exception as e:  # noqa: BLE001
                 log.debug("background index failed %s: %s", u, e)
             finally:

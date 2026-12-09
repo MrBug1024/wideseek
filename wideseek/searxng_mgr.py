@@ -56,8 +56,8 @@ def env_python() -> Path | None:
             c = Path(base) / "envs" / ENV_NAME / exe_rel
             if c.exists():
                 return c
-    except Exception:
-        pass
+    except Exception:  # noqa: BLE001 - conda may not be installed; fall back to PATH
+        logger.debug("cannot probe conda base env for searxng python", exc_info=True)
     return None
 
 
@@ -204,7 +204,8 @@ def _port() -> int:
         from urllib.parse import urlsplit
 
         return int(urlsplit(get_settings().searxng_url).port or 8888)
-    except Exception:
+    except Exception:  # noqa: BLE001 - malformed URL falls back to the default port
+        logger.debug("cannot parse searxng_url port; defaulting to 8888", exc_info=True)
         return 8888
 
 
@@ -212,7 +213,8 @@ def is_running() -> bool:
     try:
         r = httpx.get(get_settings().searxng_url.rstrip("/") + "/healthz", timeout=2.0)
         return r.status_code == 200
-    except Exception:
+    except Exception:  # noqa: BLE001 - "not running" is a normal state
+        logger.debug("searxng health check failed", exc_info=True)
         return False
 
 
@@ -265,8 +267,8 @@ def stop() -> bool:
     if pf.exists():
         try:
             pids.add(int(pf.read_text().strip()))
-        except Exception:
-            pass
+        except (OSError, ValueError):  # noqa: BLE001 - corrupt pid file is not fatal
+            logger.warning("cannot read searxng pid file %s", pf, exc_info=True)
         pf.unlink(missing_ok=True)
     # also kill any process whose command line mentions searx.webapp
     if os.name == "nt":
@@ -285,21 +287,21 @@ def stop() -> bool:
             for line in out.stdout.split():
                 if line.strip().isdigit():
                     pids.add(int(line.strip()))
-        except Exception:
-            pass
+        except Exception:  # noqa: BLE001 - process enumeration is best-effort
+            logger.debug("enumerating searx.webapp processes via PowerShell failed", exc_info=True)
         for pid in pids:
             try:
                 subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True, timeout=10)
                 stopped = True
-            except Exception:
-                pass
+            except Exception:  # noqa: BLE001 - already-exited processes are fine
+                logger.debug("taskkill failed for pid %s", pid, exc_info=True)
     else:
         for pid in pids:
             try:
                 os.kill(pid, 15)
                 stopped = True
-            except Exception:
-                pass
+            except Exception:  # noqa: BLE001 - already-exited processes are fine
+                logger.debug("SIGTERM failed for pid %s", pid, exc_info=True)
     if stopped:
         logger.info("SearXNG stopped")
     return stopped
@@ -313,6 +315,7 @@ def status() -> dict:
             r = httpx.get(s.searxng_url.rstrip("/") + "/config", timeout=5.0)
             cfg = r.json()
             out["enabled_engines"] = [e["name"] for e in cfg.get("engines", []) if e.get("enabled")]
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001 - status endpoint reports the failure
+            logger.warning("cannot read searxng /config", exc_info=True)
             out["error"] = str(e)[:100]
     return out

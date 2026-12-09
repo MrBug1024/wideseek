@@ -30,8 +30,12 @@ def isolated_settings(tmp_path, monkeypatch):
         "WIDESEEK_RERANKER_MODEL",
         "WIDESEEK_QDRANT_URL",
         "WIDESEEK_AUTH_REQUIRED",
+        "WIDESEEK_DEV_LOGIN_ENABLED",
+        "WIDESEEK_RESPECT_ROBOTS",
         "WIDESEEK_ADMIN_KEY",
         "WIDESEEK_CLIENT_API_KEYS",
+        "WIDESEEK_CORS_ALLOW_ORIGINS",
+        "WIDESEEK_CORS_ALLOW_ALL",
         "OIDC_ISSUER",
         "OIDC_CLIENT_ID",
         "OIDC_CLIENT_SECRET",
@@ -42,6 +46,12 @@ def isolated_settings(tmp_path, monkeypatch):
     ):
         monkeypatch.delenv(k, raising=False)
     reset_settings()
+    # Legacy API tests exercise the keyless loopback flow; the secure default (auth required,
+    # dev login off) is asserted explicitly in tests/test_security_defaults.py.
+    monkeypatch.setenv("WIDESEEK_AUTH_REQUIRED", "false")
+    # Unit tests use mocked transports: do not fan out real robots.txt probes. The wiring itself
+    # (config -> fetch paths) is asserted in tests/test_robots_wiring.py.
+    monkeypatch.setenv("WIDESEEK_RESPECT_ROBOTS", "false")
     s = cfg_mod.get_settings()
     s.ensure_dirs()
     yield s
@@ -55,4 +65,19 @@ def no_http_cache(monkeypatch):
 
     monkeypatch.setattr(cache_mod, "cache_get", lambda key: None)
     monkeypatch.setattr(cache_mod, "cache_set", lambda key, value, ttl: None)
+    yield
+
+
+@pytest.fixture(autouse=True)
+def public_dns(monkeypatch):
+    """Mocked hosts (respx) usually do not resolve; default every hostname to a public IP.
+
+    SSRF tests override ``resolve_host_ips`` themselves to simulate private answers.
+    """
+    import wideseek.net_guard as net_guard
+
+    async def _fake_resolve(host: str, port: int) -> list[str]:
+        return ["93.184.216.34"]
+
+    monkeypatch.setattr(net_guard, "resolve_host_ips", _fake_resolve)
     yield

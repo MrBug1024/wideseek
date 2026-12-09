@@ -72,7 +72,7 @@ class VectorStore:
         try:
             self.client.close()
         except Exception:
-            pass
+            log.debug("closing the vector store client failed", exc_info=True)
 
     @classmethod
     def get(cls) -> VectorStore:

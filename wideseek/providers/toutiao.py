@@ -37,7 +37,7 @@ def _extract_toutiao_items(html: str, limit: int) -> list[dict]:
         try:
             obj = json.loads(raw)
         except Exception:
-            continue
+            log.debug("skipping a non-JSON toutiao payload", exc_info=True)
         if not isinstance(obj, dict):
             continue
         d = obj.get("data")
@@ -104,7 +104,7 @@ def _extract_toutiao_items(html: str, limit: int) -> list[dict]:
                     pub = datetime.fromtimestamp(int(tv), tz=timezone.utc).date().isoformat()
                     break
                 except Exception:
-                    pass
+                    log.debug("invalid toutiao timestamp", exc_info=True)
         if not pub and isinstance(disp.get("info"), dict):
             pub = disp["info"].get("time_text") or disp["info"].get("publish_time")
 

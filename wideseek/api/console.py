@@ -23,7 +23,6 @@ from ..sso import (
     get_current_session,
     get_current_user_optional,
     is_loopback_request,
-    request_origin,
     require_user,
     sanitize_next_path,
     save_oidc_config_to_env,
@@ -74,7 +73,7 @@ def _parse_sse_capture(raw_text: str) -> tuple[dict[str, Any], int, str | None]:
             try:
                 ev = json.loads(payload)
             except Exception:
-                continue
+                log.debug("skipping malformed SSE frame", exc_info=True)
             if not isinstance(ev, dict):
                 continue
             # Custom WideSeek SSE events (/agent/chat, /answer)
@@ -351,7 +350,7 @@ class TelemetryASGIMiddleware:
 # ------------------------------------------------------------------ Schemas
 class DevLoginIn(BaseModel):
     name: str = "Developer"
-    email: str = "developer@rhdata.cn"
+    email: str = "dev@localhost"
 
 
 class SSOSetupIn(BaseModel):
@@ -385,16 +384,31 @@ class TeamUpdateIn(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
 
+def _cookie_is_secure(request: Request, trust_forwarded_proto: bool) -> bool:
+    """Decide the Secure flag from the transport scheme, not from a spoofable header.
+
+    ``request.url.scheme`` is what uvicorn sees on the wire unless the operator opts
+    into ``--proxy-headers --forwarded-allow-ips=<proxy>``; in that mode Starlette
+    already rewrites it, so no extra trust is needed. Only when explicitly configured
+    do we read X-Forwarded-Proto (e.g. a proxy that does not set the scheme).
+    """
+    if request.url.scheme == "https":
+        return True
+    if not trust_forwarded_proto:
+        return False
+    forwarded = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+    return forwarded == "https"
+
+
 def _set_session_cookie(response: Response, request: Request, raw_session: str) -> None:
     s = get_settings()
-    is_https = request_origin(request).startswith("https://")
     response.set_cookie(
         key=s.session_cookie_name,
         value=raw_session,
         max_age=s.session_ttl_seconds,
         httponly=True,
         samesite="lax",
-        secure=is_https,
+        secure=_cookie_is_secure(request, s.trust_forwarded_proto),
         path="/",
     )
 
@@ -485,11 +499,15 @@ async def auth_callback(
 @router.post("/auth/dev-login")
 async def auth_dev_login(body: DevLoginIn, request: Request):
     s = get_settings()
-    if not (s.dev_login_enabled and is_loopback_request(request)):
-        raise HTTPException(403, "Developer preview login is restricted to local loopback (127.0.0.1 / localhost)")
+    if not s.dev_login_enabled:
+        raise HTTPException(
+            403, "Developer login is disabled (set WIDESEEK_DEV_LOGIN_ENABLED=true for local development)"
+        )
+    if not is_loopback_request(request):
+        raise HTTPException(403, "Developer login is restricted to local loopback peers (127.0.0.1 / localhost)")
 
     db = ConsoleDB.get()
-    clean_email = (body.email or "developer@rhdata.cn").strip()
+    clean_email = (body.email or "dev@localhost").strip()
     clean_name = (body.name or "Developer").strip()
     sub = f"local-dev:{clean_email.lower()}"
     user = db.upsert_user_by_sub(
