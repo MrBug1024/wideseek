@@ -282,7 +282,11 @@ def _parse_tool_args(raw: str | dict[str, Any]) -> dict[str, Any]:
 
 
 def _aggregate_assets(results: list[dict[str, Any]]) -> tuple[dict[str, list[dict]], list[dict]]:
-    images, videos, audios, files, citations = [], [], [], [], []
+    images: list[dict[str, Any]] = []
+    videos: list[dict[str, Any]] = []
+    audios: list[dict[str, Any]] = []
+    files: list[dict[str, Any]] = []
+    citations: list[dict[str, Any]] = []
     seen_img, seen_vid, seen_aud, seen_file, seen_cite = set(), set(), set(), set(), set()
 
     for idx, r in enumerate(results, 1):
@@ -779,8 +783,8 @@ class SearchAgent:
             ms = int((time.time() - t0) * 1000)
             log.warning("agent tool %s failed: %s", name, e)
             if name == "read_webpage":
-                obs = {"error": str(e)[:300], "url": args.get("url"), "hint": _UNREADABLE_HINT}
-                return json.dumps(obs, ensure_ascii=False), {"summary": "该页面无法自动读取（登录/访问限制/反爬验证），已提示 Agent 换源", "count": 0, "ms": ms, "failed": True}
+                err_obs = {"error": str(e)[:300], "url": args.get("url"), "hint": _UNREADABLE_HINT}
+                return json.dumps(err_obs, ensure_ascii=False), {"summary": "该页面无法自动读取（登录/访问限制/反爬验证），已提示 Agent 换源", "count": 0, "ms": ms, "failed": True}
             return json.dumps({"error": str(e)[:300]}, ensure_ascii=False), {"summary": f"调用失败：{str(e)[:60]}", "count": 0, "ms": ms, "failed": True}
 
     async def stream_turn(
@@ -1306,7 +1310,7 @@ class SearchAgent:
     async def run_once(
         self,
         messages: list[dict[str, Any]],
-        **kwargs,
+        **kwargs: Any,
     ) -> dict[str, Any]:
         answer_parts: list[str] = []
         sources: list[dict[str, Any]] = []

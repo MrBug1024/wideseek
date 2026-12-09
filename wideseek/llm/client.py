@@ -29,7 +29,7 @@ def strip_thinking(txt: str) -> str:
 class LLMClient:
     _inst: LLMClient | None = None
 
-    def __init__(self):
+    def __init__(self) -> None:
         from openai import AsyncOpenAI
 
         s = get_settings()
@@ -274,7 +274,7 @@ class LLMClient:
         *,
         cache_key: str | None = None,
         cache_ttl: int = 86400,
-        **kw,
+        **kw: Any,
     ) -> dict | None:
         if cache_key:
             from ..cache import cache_get

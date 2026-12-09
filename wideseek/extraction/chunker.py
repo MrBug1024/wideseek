@@ -51,7 +51,8 @@ def make_summary(text: str, max_chars: int = 400) -> str:
     if len(text) <= max_chars:
         return text
     sents = split_sentences(text)
-    out, n = [], 0
+    out: list[str] = []
+    n = 0
     for s in sents:
         if n + len(s) + 1 > max_chars and out:
             break

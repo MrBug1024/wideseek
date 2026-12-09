@@ -376,7 +376,7 @@ def extract_pdf(fp: FetchedPage) -> Extracted:
         from pypdf import PdfReader
 
         reader = PdfReader(io.BytesIO(fp.body))
-        meta = reader.metadata or {}
+        meta: Any = reader.metadata or {}
         ex.title = str(meta.get("/Title") or "").strip()
         ex.author = _clean_author(meta.author) if hasattr(meta, "author") else _clean_author(meta.get("/Author"))
         ex.extra["pdf_pages"] = len(reader.pages)

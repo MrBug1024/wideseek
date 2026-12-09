@@ -21,7 +21,9 @@ from .schemas import (
     AnswerRequestIn,
     ApiKeyCreateIn,
     ChatCompletionsRequestIn,
+    ContentOptions,
     ContentsRequestIn,
+    HighlightsOptions,
     DrilldownRequestIn,
     EvalRunRequestIn,
     FindSimilarRequestIn,
@@ -211,12 +213,12 @@ def create_app() -> FastAPI:
             raise HTTPException(400, "urls is required")
         text_max = None
         with_text = bool(body.text)
-        if hasattr(body.text, "max_characters") and body.text.max_characters:
+        if isinstance(body.text, ContentOptions) and body.text.max_characters:
             text_max = body.text.max_characters
         hl_query, hl_max, with_hl = None, None, bool(body.highlights)
-        if hasattr(body.highlights, "max_characters") and body.highlights.max_characters:
+        if isinstance(body.highlights, HighlightsOptions) and body.highlights.max_characters:
             hl_max = body.highlights.max_characters
-        if hasattr(body.highlights, "query") and body.highlights.query:
+        if isinstance(body.highlights, HighlightsOptions) and body.highlights.query:
             hl_query = body.highlights.query
         sub_target = (
             " ".join(body.subpage_target) if isinstance(body.subpage_target, list) else body.subpage_target

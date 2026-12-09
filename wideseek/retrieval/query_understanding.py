@@ -203,7 +203,7 @@ class QueryUnderstanding:
             vert, intent = cmap[cat]
             if vert not in pq.verticals:
                 pq.verticals.insert(0, vert)
-            pq.intent = intent
+            pq.intent = llm_intent
 
     # ------------------------------------------------------------------ heuristics
     def heuristic(self, query: str) -> ParsedQuery:
@@ -476,8 +476,8 @@ Important rules:
             # Don't let LLM override a clear people/image intent with company
             if not (llm_cat == "company" and any(v in pq.verticals for v in ("people", "images"))):
                 pq.category = llm_cat
-        intent = data.get("intent")
-        if intent in (
+        llm_intent = data.get("intent")
+        if llm_intent in (
             "web",
             "academic",
             "code",
@@ -504,8 +504,8 @@ Important rules:
                 "medical": "medical",
                 "images": "images",
             }
-            if intent in vmap and vmap[intent] not in pq.verticals:
-                pq.verticals.append(vmap[intent])
+            if llm_intent in vmap and vmap[llm_intent] not in pq.verticals:
+                pq.verticals.append(vmap[llm_intent])
         if data.get("language"):
             pq.lang = str(data["language"]).split("-")[0]
         sd, ed = parse_date(data.get("start_date")), parse_date(data.get("end_date"))

@@ -356,7 +356,11 @@ def _canonical_entity_key(h: SearchHit) -> str | None:
 
     if "youtube.com/watch" in url.lower() or "youtu.be/" in url.lower():
         parts = urlsplit(url)
-        vid = (parse_qs(parts.query).get("v") or [None])[0] if "youtube.com" in parts.netloc else parts.path.strip("/")
+        if "youtube.com" in parts.netloc:
+            v_vals = parse_qs(parts.query).get("v")
+            vid = v_vals[0] if v_vals else ""
+        else:
+            vid = parts.path.strip("/")
         if vid and len(vid) >= 8:
             return f"yt:{vid}"
 
@@ -603,9 +607,9 @@ def deduplicate_canonical(
         winner.extra["authority_score"] = round(w_prof.score, 3)
         winner.extra["duplicate_count"] = int(winner.extra.get("duplicate_count") or 0) + (len(cl) - 1)
         prev_seen = list(winner.extra.get("also_seen_on") or [])
-        for d in also_seen:
-            if d not in prev_seen:
-                prev_seen.append(d)
+        for seen_url in also_seen:
+            if seen_url not in prev_seen:
+                prev_seen.append(seen_url)
         if prev_seen:
             winner.extra["also_seen_on"] = prev_seen[:4]
 
@@ -904,10 +908,9 @@ def extract_query_anchors(pq: ParsedQuery) -> QueryAnchorSpec:
         ent_s = ent.strip()
         if not ent_s:
             continue
-        if _SPACED_SPEC_RE.fullmatch(ent_s):
-            m_sp = _SPACED_SPEC_RE.fullmatch(ent_s)
-            if m_sp:
-                _add_dist(f"{m_sp.group(1).lower()} {m_sp.group(2).lower()}")
+        m_sp = _SPACED_SPEC_RE.fullmatch(ent_s)
+        if m_sp:
+            _add_dist(f"{m_sp.group(1).lower()} {m_sp.group(2).lower()}")
             continue
         if len(ent_s) == 4 and any(ent_s.endswith(sfx) for sfx in _COMPOUND_BRAND_SUFFIXES_Q):
             if not any(ent_s in full for full in comp_fulls) and _is_cjk_anchor_token(ent_s[:2]):

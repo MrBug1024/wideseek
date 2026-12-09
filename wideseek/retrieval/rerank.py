@@ -113,7 +113,10 @@ async def remote_rerank_scores(query: str, documents: list[str]) -> list[float] 
     s = get_settings()
     if not s.remote_reranker_configured:
         return None
-    url = f"{s.reranker_base_url.rstrip('/')}/rerank"
+    base = s.reranker_base_url
+    if not base:
+        return None
+    url = f"{base.rstrip('/')}/rerank"
     headers = {"Content-Type": "application/json"}
     if s.reranker_api_key:
         headers["Authorization"] = f"Bearer {s.reranker_api_key}"
@@ -218,8 +221,10 @@ async def llm_rerank(query: str, hits: list[SearchHit], *, pq: ParsedQuery | Non
             tags.append(str(h.extra["authority_label"]))
         if h.extra.get("duplicate_count"):
             tags.append(f"+{h.extra['duplicate_count']}reposts")
-        if (h.media or {}).get("images"):
-            tags.append(f"img:{len(h.media['images'])}")
+        media = h.media or {}
+        images = media.get("images") or []
+        if images:
+            tags.append(f"img:{len(images)}")
         tag_str = f" [{' '.join(tags)}]" if tags else ""
         snip = (h.snippet or (h.text or ""))[:105].replace("\n", " ")
         lines.append(f"[{i}] {h.title[:78]}{tag_str} | {url_domain(h.url)} | {snip}")

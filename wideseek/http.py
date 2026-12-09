@@ -115,6 +115,7 @@ async def fetch_json(
     except Exception as e:  # noqa: BLE001
         log.warning("fetch_json failed %s: %s", url, e)
         return None
+    return None
 
 
 async def fetch_text(

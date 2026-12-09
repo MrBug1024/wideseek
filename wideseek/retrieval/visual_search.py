@@ -539,7 +539,7 @@ async def visual_deep_search(
             )
         responses = await asyncio.gather(*tasks, return_exceptions=True)
         for resp in responses:
-            if isinstance(resp, Exception):
+            if isinstance(resp, BaseException):
                 log.warning("visual sub-query failed: %s", resp)
                 continue
             total_candidates += resp.total_candidates

@@ -444,6 +444,6 @@ def reset_settings() -> None:
         cache_mod = sys.modules.get("wideseek.cache")
         if cache_mod is not None and getattr(cache_mod, "_cache", None) is not None:
             cache_mod._cache.close()
-            cache_mod._cache = None
+            setattr(cache_mod, "_cache", None)
     except Exception:
         log.debug("closing the disk cache during settings reset failed", exc_info=True)

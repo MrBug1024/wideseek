@@ -773,7 +773,7 @@ class ConsoleDB:
             b_idx = min(23, max(0, int(((ts_val - start_epoch) / span_sec) * 24)))
             rl_spark[rl_cat][b_idx] += 1
 
-        by_endpoint = [
+        by_endpoint: list[dict[str, Any]] = [
             {
                 "key": k,
                 "label": meta["label"],

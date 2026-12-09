@@ -18,6 +18,8 @@ from ..extraction.fetcher import _CHALLENGE_GUARD_RE, fetch_many, fetch_one, fet
 from ..keywords import tokenize_for_match
 from ..models import ParsedQuery, SearchHit, guess_category
 from ..providers.registry import Registry
+from datetime import date
+
 from ..utils import normalize_url, parse_date, to_iso, truncate_chars, url_domain
 from .deep_dig import discover_verified_clues
 from .fusion import fuse_with_stats
@@ -1007,7 +1009,12 @@ class Orchestrator:
                     if not h.title or len(h.title) < 4:
                         h.title = ex.title
                     h.author = h.author or ex.author
-                    h.published_date = h.published_date or ex.published_date
+                    if h.published_date is None and ex.published_date is not None:
+                        h.published_date = (
+                            ex.published_date
+                            if isinstance(ex.published_date, date)
+                            else parse_date(str(ex.published_date))
+                        )
                     h.lang = h.lang or ex.lang
                     ex_media = ex.compact_media()
                     if ex_media:
