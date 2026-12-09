@@ -31,6 +31,7 @@ def isolated_settings(tmp_path, monkeypatch):
         "WIDESEEK_QDRANT_URL",
         "WIDESEEK_AUTH_REQUIRED",
         "WIDESEEK_DEV_LOGIN_ENABLED",
+        "WIDESEEK_RESPECT_ROBOTS",
         "WIDESEEK_ADMIN_KEY",
         "WIDESEEK_CLIENT_API_KEYS",
         "OIDC_ISSUER",
@@ -46,6 +47,9 @@ def isolated_settings(tmp_path, monkeypatch):
     # Legacy API tests exercise the keyless loopback flow; the secure default (auth required,
     # dev login off) is asserted explicitly in tests/test_security_defaults.py.
     monkeypatch.setenv("WIDESEEK_AUTH_REQUIRED", "false")
+    # Unit tests use mocked transports: do not fan out real robots.txt probes. The wiring itself
+    # (config -> fetch paths) is asserted in tests/test_robots_wiring.py.
+    monkeypatch.setenv("WIDESEEK_RESPECT_ROBOTS", "false")
     s = cfg_mod.get_settings()
     s.ensure_dirs()
     yield s

@@ -194,6 +194,10 @@ async def fetch_rendered_dom(url: str, *, timeout: float = 12.0) -> FetchedPage 
     except BlockedURLError as e:
         log.info("blocked headless render %s: %s", url, e)
         return None
+    s = get_settings()
+    if s.respect_robots and not await _allowed_by_robots(url, s.fetch_user_agent):
+        log.debug("robots.txt disallows headless render %s", url)
+        return None
     browser = _find_local_browser()
     if not browser:
         return None

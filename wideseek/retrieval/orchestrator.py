@@ -297,7 +297,7 @@ class Orchestrator:
                     focused_dig = [p for p in dig_provs if getattr(p, "name", "") in _fast_dig_allow] or dig_provs[:4]
                     dig_tasks.append(self._gather(focused_dig, sub_pq, min(per_provider, 8), 1))
                 if drill_list:
-                    dig_tasks.append(fetch_many(drill_list, timeout=2.0, respect_robots=False))
+                    dig_tasks.append(fetch_many(drill_list, timeout=2.0, respect_robots=None))
                 dig_res = await asyncio.gather(*dig_tasks, return_exceptions=True)
 
                 extra_lists: dict[str, list[SearchHit]] = {}
@@ -668,7 +668,7 @@ class Orchestrator:
         hop2_link_hits: list[SearchHit] = []
         hop2_tasks: list[Any] = [_run_subq(fq) for fq in followup_queries]
         if drill_urls:
-            hop2_tasks.append(fetch_many(drill_urls, timeout=5.0, respect_robots=False))
+            hop2_tasks.append(fetch_many(drill_urls, timeout=5.0, respect_robots=None))
         if hop2_tasks:
             hop2_res = await asyncio.gather(*hop2_tasks, return_exceptions=True)
             for idx, fq in enumerate(followup_queries):
@@ -946,7 +946,7 @@ class Orchestrator:
         urls = [h.url for h in hits]
         budget = min(timeout or s.fetch_timeout, s.enrich_time_budget)
         try:
-            pages = await asyncio.wait_for(fetch_many(urls, timeout=budget, respect_robots=False), timeout=budget + 0.6)
+            pages = await asyncio.wait_for(fetch_many(urls, timeout=budget, respect_robots=None), timeout=budget + 0.6)
         except asyncio.TimeoutError:
             pages = []
             log.info("enrichment timed out")
@@ -1175,7 +1175,7 @@ class Orchestrator:
         urls = [x["url"] for x in picked if x.get("url")]
         if not urls:
             return
-        pages = await fetch_many(urls, timeout=4.5, respect_robots=False)
+        pages = await fetch_many(urls, timeout=4.5, respect_robots=None)
         sub_out: list[dict[str, Any]] = []
         for u, fp in zip(urls, pages):
             if not fp.ok:
@@ -1211,7 +1211,7 @@ class Orchestrator:
         from ..indexing.classifier import CategoryClassifier
 
         t0 = time.time()
-        fp = await fetch_one(url, timeout=6.5, respect_robots=False)
+        fp = await fetch_one(url, timeout=6.5, respect_robots=None)
         ex: Extracted | None = None
         if fp.ok:
             ex = await asyncio.to_thread(extract_page, fp)
@@ -1284,7 +1284,7 @@ class Orchestrator:
             picked = self._rank_child_links(root_data["url"], pool, query=query, limit=max_subpages)
             child_urls = [p["url"] for p in picked if p.get("url")]
             if child_urls:
-                child_fps = await fetch_many(child_urls, timeout=6.0, respect_robots=False)
+                child_fps = await fetch_many(child_urls, timeout=6.0, respect_robots=None)
                 for u_child, cfp in zip(child_urls, child_fps):
                     if not cfp.ok:
                         continue
@@ -1358,7 +1358,7 @@ class Orchestrator:
         t0 = time.time()
         source_title = ""
         if url and not text:
-            fp = await fetch_one(url, respect_robots=False)
+            fp = await fetch_one(url, respect_robots=None)
             if fp.ok:
                 ex = await asyncio.to_thread(extract_page, fp)
                 text, source_title = ex.text, ex.title
@@ -1432,7 +1432,7 @@ class Orchestrator:
             else:
                 missing.append(u)
         if missing:
-            pages = await fetch_many(missing, respect_robots=False)
+            pages = await fetch_many(missing, respect_robots=None)
             for u, fp in zip(missing, pages):
                 if not fp.ok:
                     pl = await asyncio.to_thread(store.get_page, u)

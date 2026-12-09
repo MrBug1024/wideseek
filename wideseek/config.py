@@ -241,6 +241,9 @@ class Settings(BaseSettings):
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
         "Chrome/126.0 Safari/537.36 WideSeekBot/0.3 (+https://github.com/wideseek)"
     )
+    # Honour robots.txt on every fetch path (API search, contents, drilldown, rendered DOM,
+    # indexing). Parsed files are cached per origin for 6h; an unreachable robots.txt allows
+    # the fetch. Set WIDESEEK_RESPECT_ROBOTS=false for owned/authorised crawl targets.
     respect_robots: bool = True
     # SSRF guard (net_guard): only public destinations on allowlisted ports are fetched.
     # Set fetch_allow_private_hosts=true for intranet deployments that must index internal hosts.
