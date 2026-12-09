@@ -96,6 +96,10 @@ class Settings(BaseSettings):
     session_secret: str | None = None
     session_cookie_name: str = "wideseek_session"
     session_ttl_seconds: int = 3600 * 24 * 7
+    # Trust X-Forwarded-Proto for the cookie Secure flag. Off by default: the header is
+    # client-controlled unless a reverse proxy strips/overwrites it. Prefer running
+    # uvicorn with ``--proxy-headers --forwarded-allow-ips=<proxy-ip>`` instead.
+    trust_forwarded_proto: bool = False
     # Off by default: dev login mints an admin session for any email and must be opt-in.
     dev_login_enabled: bool = False
 
