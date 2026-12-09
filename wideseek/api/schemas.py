@@ -295,6 +295,8 @@ class IndexTaskOut(BaseModel):
 
 
 class EvalCase(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
     query: str
     relevant_urls: list[str] = Field(default_factory=list)
     preferred_domains: list[str] = Field(default_factory=list)
