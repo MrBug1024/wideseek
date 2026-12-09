@@ -37,6 +37,11 @@ _tasks: dict[str, dict] = {}
 _MAX_TASKS = 200
 
 
+def _internal_error(code: str, *, message: str = "internal error", status: int = 500) -> HTTPException:
+    """Client-safe error envelope: exception details stay in the server log (W-13)."""
+    return HTTPException(status_code=status, detail={"code": code, "message": message})
+
+
 def _record_task(task_id: str, state: dict) -> None:
     _tasks[task_id] = state
     if len(_tasks) > _MAX_TASKS:
@@ -135,7 +140,7 @@ def create_app() -> FastAPI:
             resp = await Orchestrator.get().search(body.to_internal())
         except Exception as e:  # noqa: BLE001
             log.exception("search failed")
-            raise HTTPException(500, f"search failed: {e}") from e
+            raise _internal_error("search_failed", message="search failed") from e
         out = SearchResponseOut.model_validate({**resp.__dict__, "cached": resp.cached})
         return JSONResponse(content=json.loads(out.model_dump_json(by_alias=True)))
 
@@ -162,7 +167,7 @@ def create_app() -> FastAPI:
             raise HTTPException(412, str(e)) from e
         except Exception as e:  # noqa: BLE001
             log.exception("visual search failed")
-            raise HTTPException(500, f"visual search failed: {e}") from e
+            raise _internal_error("visual_search_failed", message="visual search failed") from e
 
     @app.post("/findSimilar", include_in_schema=False)
     @app.post("/v1/findSimilar", include_in_schema=False)
@@ -258,7 +263,7 @@ def create_app() -> FastAPI:
             raise HTTPException(400, str(e)) from e
         except Exception as e:  # noqa: BLE001
             log.exception("drilldown failed")
-            raise HTTPException(500, f"drilldown failed: {e}") from e
+            raise _internal_error("drilldown_failed", message="drilldown failed") from e
 
     # ------------------------------------------------------------------ answer (single-turn RAG)
     @app.post("/answer")
@@ -529,7 +534,10 @@ def create_app() -> FastAPI:
                 models = await client.discover_models(force=False)
                 return {"object": "list", "configured": True, **diag, "models": models, "data": models}
             except Exception as e:  # noqa: BLE001
-                raise HTTPException(502, f"remote model ping failed: {e}") from e
+                log.exception("remote model ping failed")
+                raise _internal_error(
+                    "model_ping_failed", message="remote model ping failed", status=502
+                ) from e
         models = await client.discover_models(force=refresh)
         data_list = [{"id": "wideseek-agent", "object": "model", "owned_by": "wideseek"}] + [
             {"id": m["id"], "object": "model", "owned_by": m.get("owned_by") or "remote"} for m in models
@@ -588,9 +596,9 @@ def create_app() -> FastAPI:
                     task_id,
                     {"status": "done", "report": {**rep.dict(), "elapsed_total": round(time.time() - t0, 2)}},
                 )
-            except Exception as e:  # noqa: BLE001
+            except Exception:  # noqa: BLE001
                 log.exception("index task failed")
-                _record_task(task_id, {"status": "error", "report": {"error": str(e)}})
+                _record_task(task_id, {"status": "error", "report": {"error": "index task failed"}})
 
         if body.wait:
             await run()
@@ -730,7 +738,8 @@ def create_app() -> FastAPI:
 
             out["store"] = IndexingPipeline.get().store.stats()
         except Exception as e:  # noqa: BLE001
-            out["store"] = {"error": str(e)[:100]}
+            log.warning("store stats failed: %s", e)
+            out["store"] = {"error": "store unavailable"}
         return out
 
     @app.get("/providers")
@@ -753,7 +762,7 @@ def create_app() -> FastAPI:
             )
         except Exception as e:  # noqa: BLE001
             log.exception("eval failed")
-            raise HTTPException(500, str(e)) from e
+            raise _internal_error("eval_failed", message="eval failed") from e
 
     # ------------------------------------------------------------------ UI & Exa-style SPA routes
     web_dir = PROJECT_ROOT / "web"
