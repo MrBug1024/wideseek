@@ -30,5 +30,11 @@ jobs:
       - name: Lint
         run: uv run ruff check .
 
+      - name: Type check
+        run: uv run mypy wideseek
+
+      - name: Dead code
+        run: uv run vulture wideseek --min-confidence 90
+
       - name: Test
         run: uv run pytest -q
