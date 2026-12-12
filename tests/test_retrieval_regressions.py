@@ -8,6 +8,8 @@ from __future__ import annotations
 import asyncio
 import time
 
+import pytest
+
 import wideseek.retrieval.orchestrator as orch_mod
 from wideseek.extraction.fetcher import FetchedPage
 from wideseek.models import SearchHit
@@ -80,3 +82,63 @@ async def test_enrich_keeps_text_for_pages_that_finished(monkeypatch):
     await Orchestrator()._enrich(hits, timeout=0.3)
     assert "Completed content that must survive" in (hits[0].text or "")
     assert hits[1].text in (None, "")
+
+async def test_enrich_attaches_each_redirect_to_its_own_request(monkeypatch):
+    urls = ["https://example.org/old?ref=one", "https://example.org/old?ref=two", "https://example.org/missed"]
+    final = "https://example.org/document"
+    hits = [SearchHit(url=u, title="Document") for u in urls]
+
+    async def completed(_urls, _timeout):
+        pages = [_page(u) for u in urls[:2]]
+        for i, page in enumerate(pages):
+            page.final_url = final
+            page.body = page.body.replace(b"Completed content", f"Document variant {i}".encode())
+        return list(reversed(pages))
+
+    orch = Orchestrator()
+    monkeypatch.setattr(orch, "_fetch_pages_with_deadline", completed)
+    await orch._enrich(hits)
+    for i, hit in enumerate(hits[:2]):
+        assert hit.url == final and hit.extra["redirect_from"] == urls[i]
+        assert f"Document variant {i}" in hit.text
+    assert not hits[2].text
+
+
+@pytest.mark.parametrize("body", [HTML, b"<html><body>Moved</body></html>", b""])
+async def test_search_rechecks_final_domain_even_with_precision_filter_disabled(monkeypatch, body):
+    orch = Orchestrator()
+    source = "https://example.org/entry"
+
+    async def gather(*_args):
+        return {"index": [SearchHit(url=source, title="Document")]}
+
+    async def completed(_urls, _timeout):
+        page = _page(source)
+        page.final_url = "https://example.net/entry"
+        page.body = body
+        return [page]
+
+    monkeypatch.setattr(orch, "_gather", gather)
+    monkeypatch.setattr(orch, "_fetch_pages_with_deadline", completed)
+    response = await orch._search(orch_mod.SearchRequest(query="Document", include_domains=["example.org"],
+                                                         include_text=True, rerank=False, strict_filter=False, debug=True))
+    assert response.results == []
+
+
+async def test_index_enrichment_respects_requested_date_without_a_fetch(monkeypatch):
+    orch = Orchestrator()
+
+    async def gather(*_args):
+        return {"index": [SearchHit(url="https://example.org/dates", title="Revision history")]}
+
+    async def fill_from_index(hits):
+        for hit in hits:
+            hit.text = "Revision history for an earlier edition."
+            hit.published_date = "2020-06-01"
+
+    monkeypatch.setattr(orch, "_gather", gather)
+    monkeypatch.setattr(orch, "_mark_indexed", fill_from_index)
+    response = await orch._search(orch_mod.SearchRequest(query="Revision history", start_published_date="2021-01-01",
+                                                         mode="fast", livecrawl="never", rerank=False,
+                                                         strict_filter=False, debug=True))
+    assert response.results == []

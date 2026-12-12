@@ -7,220 +7,22 @@ import logging
 import re
 from dataclasses import dataclass
 from datetime import date
-from urllib.parse import parse_qs, urlsplit
+from functools import lru_cache
+from urllib.parse import parse_qs, unquote, urlsplit
 
+from ..config import get_settings
 from ..keywords import tokenize_for_match
+from ..media import image_labels
 from ..models import ParsedQuery, SearchHit
 from ..utils import normalize_url, parse_date, url_domain
+from .names import extract_zh_company_info as extract_zh_company_info
+from .names import is_compound
+from .subject import LookupSubject, lookup_subject
 
 log = logging.getLogger("wideseek.quality")
 
-# --------------------------------------------------------------------------- Domain Authority Tiers
+# --------------------------------------------------------------------------- Publisher evidence
 
-# Tier 1: Primary official sources, academic archives, standards, code origins, filings
-_PRIMARY_EXACT_OR_SUFFIX = {
-    "arxiv.org",
-    "openreview.net",
-    "aclanthology.org",
-    "nature.com",
-    "science.org",
-    "cell.com",
-    "thelancet.com",
-    "nejm.org",
-    "ieeexplore.ieee.org",
-    "ieee.org",
-    "dl.acm.org",
-    "acm.org",
-    "pubmed.ncbi.nlm.nih.gov",
-    "ncbi.nlm.nih.gov",
-    "biorxiv.org",
-    "medrxiv.org",
-    "proceedings.neurips.cc",
-    "proceedings.mlr.press",
-    "github.com",
-    "gitlab.com",
-    "huggingface.co",
-    "pypi.org",
-    "npmjs.com",
-    "crates.io",
-    "pkg.go.dev",
-    "peps.python.org",
-    "docs.python.org",
-    "python.org",
-    "rfc-editor.org",
-    "developer.mozilla.org",
-    "learn.microsoft.com",
-    "cloud.google.com",
-    "docs.aws.amazon.com",
-    "readthedocs.io",
-    "readthedocs.org",
-    "sec.gov",
-    "cninfo.com.cn",
-    "hkexnews.hk",
-    "sse.com.cn",
-    "szse.cn",
-    "patents.google.com",
-    "uspto.gov",
-    "who.int",
-    "un.org",
-    "worldbank.org",
-    "imf.org",
-    "oecd.org",
-    "fda.gov",
-    "nmpa.gov.cn",
-    "clinicaltrials.gov",
-    "flk.npc.gov.cn",
-    "court.gov.cn",
-    "gov.cn",
-    "wikipedia.org",
-}
-
-# Tier 2: Authoritative original journalism, technical publications & scholarly indexes
-_AUTHORITATIVE_DOMAINS = {
-    "reuters.com",
-    "apnews.com",
-    "bloomberg.com",
-    "ft.com",
-    "wsj.com",
-    "nytimes.com",
-    "economist.com",
-    "bbc.com",
-    "bbc.co.uk",
-    "theguardian.com",
-    "cnbc.com",
-    "washingtonpost.com",
-    "techcrunch.com",
-    "theverge.com",
-    "arstechnica.com",
-    "wired.com",
-    "technologyreview.com",
-    "spectrum.ieee.org",
-    "lwn.net",
-    "infoq.com",
-    "infoq.cn",
-    "semanticscholar.org",
-    "openalex.org",
-    "springer.com",
-    "sciencedirect.com",
-    "wiley.com",
-    "xinhuanet.com",
-    "news.cn",
-    "people.com.cn",
-    "caixin.com",
-    "thepaper.cn",
-    "yicai.com",
-    "jiemian.com",
-    "cctv.com",
-    "chinanews.com.cn",
-    "chinadaily.com.cn",
-    "jiqizhixin.com",
-    "qbitai.com",
-    "36kr.com",
-    "huxiu.com",
-    "tmtpost.com",
-    "ithome.com",
-    "sspai.com",
-    "pingwest.com",
-    "wallstreetcn.com",
-    "cls.cn",
-    "dxy.cn",
-    "mayoclinic.org",
-    "msdmanuals.com",
-    "msdmanuals.cn",
-}
-
-# Tier 3: Original developer / research / social communities
-_COMMUNITY_DOMAINS = {
-    "stackoverflow.com",
-    "stackexchange.com",
-    "news.ycombinator.com",
-    "reddit.com",
-    "v2ex.com",
-    "juejin.cn",
-    "segmentfault.com",
-    "zhihu.com",
-    "zhuanlan.zhihu.com",
-    "medium.com",
-    "substack.com",
-    "dev.to",
-    "hashnode.dev",
-    "cnblogs.com",
-    "oschina.net",
-    "mp.weixin.qq.com",
-    "linkedin.com",
-    "youtube.com",
-    "bilibili.com",
-    "x.com",
-    "twitter.com",
-    "kaggle.com",
-    "gitee.com",
-    "modelscope.cn",
-}
-
-# Tier 4: Heavy syndication / repost / content-farm / redirect aggregator portals
-_AGGREGATOR_DOMAINS = {
-    "baijiahao.baidu.com",
-    "mbd.baidu.com",
-    "sohu.com",
-    "m.sohu.com",
-    "163.com",
-    "dy.163.com",
-    "c.m.163.com",
-    "sina.com.cn",
-    "k.sina.com.cn",
-    "cj.sina.com.cn",
-    "news.qq.com",
-    "new.qq.com",
-    "view.inews.qq.com",
-    "toutiao.com",
-    "m.toutiao.com",
-    "ifeng.com",
-    "msn.com",
-    "news.yahoo.com",
-    "news.google.com",
-    "csdn.net",
-    "blog.csdn.net",
-    "jianshu.com",
-    "360doc.com",
-    "doc88.com",
-    "docin.com",
-    "wenku.baidu.com",
-    "kknews.cc",
-    "xuehua.us",
-    "read01.com",
-    "daydaynews.cc",
-    "inf.news",
-    "min.news",
-    "twgreatdaily.com",
-    "eastmoney.com",
-    "xueqiu.com",
-    "51cto.com",
-}
-
-_REPOST_URL_RE = re.compile(
-    r"(developer\.aliyun\.com/article/|cloud\.tencent\.com/developer/article/|"
-    r"bbs\.huaweicloud\.com/blogs/|news\.google\.com/rss/articles/|baijiahao\.baidu\.com|"
-    r"link\.zhihu\.com|baidu\.com/link\?)",
-    re.I,
-)
-
-_REPOST_TEXT_RE = re.compile(
-    r"((?:本文)?(?:转载自|转自|原文链接|原文地址|原载于|摘自)|来源[:：]\s*[\u4e00-\u9fffA-Za-z0-9]{2,20}|"
-    r"\b(?:reposted from|originally published (?:at|on|in)|syndicated from|cross-?posted from)\b)",
-    re.I,
-)
-
-_DOCS_SUBDOMAIN_RE = re.compile(r"^(docs|doc|developer|developers|api|spec|specs|wiki|help|learn|support|research|blog|engineering)\.", re.I)
-
-_SITE_SUFFIX_RE = re.compile(
-    r"\s*[-_|–—·•]\s*(?:知乎|知乎专栏|百度百科|百家号|搜狐|搜狐网|搜狐新闻|搜狐科技|搜狐财经|"
-    r"网易|网易新闻|网易号|新浪|新浪新闻|新浪科技|新浪财经|腾讯网|腾讯新闻|今日头条|头条|"
-    r"凤凰网|凤凰新闻|澎湃新闻|澎湃|财新网|36氪|虎嗅|IT之家|机器之心|量子位|极客公园|"
-    r"CSDN博客|CSDN|掘金|稀土掘金|博客园|简书|思否|开源中国|阿里云开发者社区|腾讯云开发者社区|"
-    r"华为云社区|51CTO博客|维基百科|Wikipedia|GitHub|Stack Overflow|Medium|Substack|"
-    r"Reuters|Bloomberg|TechCrunch|The Verge|Ars Technica|Hacker News|YouTube|哔哩哔哩|bilibili)\s*$",
-    re.I,
-)
 _BRACKET_PREFIX_RE = re.compile(r"^(?:【[^】]{1,16}】|\[[^\]]{1,16}\]|「[^」]{1,16}」)\s*")
 _NON_ALNUM_CJK_RE = re.compile(r"[^a-z0-9\u4e00-\u9fff]+")
 
@@ -240,87 +42,34 @@ class AuthorityProfile:
     is_redirect_wrapper: bool = False
 
 
-def _dom_matches(dom: str, dom_set: set[str]) -> bool:
-    return any(dom == d or dom.endswith("." + d) for d in dom_set)
+_HOST_MENTION = re.compile(r"(?<![\w.-])(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}(?![\w.-])", re.I)
 
 
-def _domain_matches_query_entity(dom: str, url: str, pq: ParsedQuery | None) -> bool:
-    """Detect whether ``dom`` / ``url`` is the official website or canonical standard origin of the query."""
-    if not dom or not pq:
-        return False
-    q_blob = f"{pq.original or ''} {pq.search_query or ''}"
-    # Official specification registries (PEP -> peps.python.org, RFC -> rfc-editor.org / datatracker.ietf.org)
-    if dom == "peps.python.org" and re.search(r"\bpep[-\s]?\d+\b", q_blob, re.I):
-        return True
-    if dom in ("rfc-editor.org", "datatracker.ietf.org") and re.search(r"\brfc[-\s]?\d+\b", q_blob, re.I):
-        return True
-    # Ignore aggregator / huge multi-tenant platforms
-    if _dom_matches(dom, _AGGREGATOR_DOMAINS) or _dom_matches(dom, _COMMUNITY_DOMAINS):
-        return False
-    parts = dom.split(".")
-    sld = parts[-2] if len(parts) >= 2 else parts[0]
-    if len(sld) < 3 or sld in ("com", "org", "net", "gov", "edu", "news", "blog", "info", "tech"):
-        return False
-    candidates: list[str] = []
-    for e in pq.core_entities or []:
-        candidates.extend(re.findall(r"[a-z0-9]{3,}", e.lower()))
-    candidates.extend(re.findall(r"[a-z0-9]{3,}", (pq.search_query or "").lower()))
-    for tok in candidates:
-        clean_tok = tok.replace("-", "")
-        if len(clean_tok) >= 3 and (clean_tok == sld or (len(sld) >= 4 and clean_tok in sld and len(clean_tok) / len(sld) >= 0.65)):
-            return True
-    return False
+def _identity_terms(pq: ParsedQuery | None) -> set[str]:
+    if not pq:
+        return set()
+    return set(re.findall(r"[a-z0-9][a-z0-9-]{2,}", " ".join([pq.search_query, *pq.core_entities]).lower()))
 
 
 def authority_profile(h: SearchHit, pq: ParsedQuery | None = None) -> AuthorityProfile:
-    """Estimate source authority & originality tier for canonical selection and ranking."""
-    from .fusion import is_corp_directory_domain, wants_corp_registry
-
-    url = h.url or ""
-    dom = url_domain(url)
-    snippet_head = f"{h.title or ''} {(h.snippet or '')[:350]} {(h.text or '')[:350]}"
-    is_repost = bool(_REPOST_TEXT_RE.search(snippet_head)) or bool(_REPOST_URL_RE.search(url))
-    is_redirect = "news.google.com/rss/articles/" in url.lower() or "baidu.com/link?" in url.lower()
-
-    if pq is not None and not wants_corp_registry(pq) and is_corp_directory_domain(url):
-        return AuthorityProfile(0.16, "low", "目录页", is_repost=True, is_redirect_wrapper=is_redirect)
-
-    is_official_ent = _domain_matches_query_entity(dom, url, pq)
-    if is_official_ent and not is_repost:
-        return AuthorityProfile(0.98, "primary", "官方来源", is_repost=False, is_official_entity=True)
-
-    # GitHub issues/discussions/PRs are community Q&A threads, not Tier-1 official docs/repos
-    if dom == "github.com" and re.search(r"/(?:issues|discussions|pull)/\d+", url, re.I):
-        return AuthorityProfile(0.64, "community", "技术/社区", is_repost=is_repost)
-
-    if _REPOST_URL_RE.search(url):
-        sc = 0.24 if is_redirect else 0.28
-        return AuthorityProfile(sc, "aggregator", "聚合/转载", is_repost=True, is_redirect_wrapper=is_redirect)
-
-    # Academic / gov / edu / primary technical origins
-    if (
-        dom.endswith((".gov", ".gov.cn", ".edu", ".edu.cn", ".ac.uk", ".ac.jp", ".mil"))
-        or ".gov." in dom
-        or _dom_matches(dom, _PRIMARY_EXACT_OR_SUFFIX)
-        or (_DOCS_SUBDOMAIN_RE.match(dom) and not _dom_matches(dom, _AGGREGATOR_DOMAINS))
-    ):
-        sc = 0.92 if not is_repost else 0.72
-        return AuthorityProfile(sc, "primary", "官方/原发", is_repost=is_repost, is_official_entity=is_official_ent)
-
-    if _dom_matches(dom, _AUTHORITATIVE_DOMAINS):
-        sc = 0.80 if not is_repost else 0.60
-        return AuthorityProfile(sc, "authoritative", "权威媒体", is_repost=is_repost)
-
-    if _dom_matches(dom, _AGGREGATOR_DOMAINS) or _REPOST_URL_RE.search(url):
-        sc = 0.24 if is_redirect else (0.28 if is_repost else 0.34)
-        return AuthorityProfile(sc, "aggregator", "聚合/转载", is_repost=True, is_redirect_wrapper=is_redirect)
-
-    if _dom_matches(dom, _COMMUNITY_DOMAINS):
-        sc = 0.62 if not is_repost else 0.44
-        return AuthorityProfile(sc, "community", "技术/社区", is_repost=is_repost)
-
-    sc = 0.54 if not is_repost else 0.38
-    return AuthorityProfile(sc, "standard", "原网页", is_repost=is_repost)
+    """Estimate provenance from this result. Unknown publishers start at the same score."""
+    dom = url_domain(h.url)
+    terms = _identity_terms(pq)
+    labels = dom.split(".")
+    # Require agreement between the publisher's own label and the result's topic.
+    # Trailing DNS labels alone say nothing about the authorship of a page.
+    title = (h.title or "").lower()
+    if len(labels) > 1 and labels[-2] in terms and labels[-2] in title:
+        return AuthorityProfile(0.98, "primary", "主题来源", is_official_entity=True)
+    if h.extra.get("unresolved_publisher"):
+        return AuthorityProfile(0.24, "aggregator", "中转链接", is_repost=True, is_redirect_wrapper=True)
+    # A page attributing material to the matching project host is indirect evidence.
+    for ref in _HOST_MENTION.findall((h.snippet or "")[:350].lower()) if terms else ():
+        if ref != dom and ref.split(".")[-2] in terms:
+            return AuthorityProfile(0.43, "aggregator", "间接来源", is_repost=True)
+    if h.extra.get("duplicate_count") and h.extra.get("authority_tier") == "authoritative":
+        return AuthorityProfile(0.80, "authoritative", "较早发布")
+    return AuthorityProfile(0.54, "standard", "网页")
 
 
 # --------------------------------------------------------------------------- Canonical Content Deduplication
@@ -378,7 +127,6 @@ def normalize_title_for_dedup(title: str) -> str:
         return ""
     for _ in range(2):
         t = _BRACKET_PREFIX_RE.sub("", t).strip()
-        t = _SITE_SUFFIX_RE.sub("", t).strip()
     t = _NON_ALNUM_CJK_RE.sub("", t.lower())
     return t
 
@@ -433,8 +181,8 @@ def _is_content_duplicate(
     b_bgrams: set[str],
 ) -> bool:
     # 1. Exact canonical identifier (arXiv ID, DOI, GitHub repo, Video ID)
-    if a_key and b_key and a_key == b_key:
-        return True
+    if a_key and b_key and a_key.partition(":")[0] == b_key.partition(":")[0]:
+        return a_key == b_key
 
     # 2. Normalized title identity / near-duplicate headline (syndicated news & reposts)
     if a_title and b_title:
@@ -490,10 +238,15 @@ def _origin_rank_key(
         elif delta_days <= 7:
             sc += 0.02
 
-    # Prefer direct arXiv/publisher landing over aggregator pages
-    dom = url_domain(h.url)
-    if dom == "arxiv.org" and "/abs/" in (h.url or ""):
-        sc += 0.06
+    # Prefer a landing page whose path identifies the work and which links its
+    # downloadable representation. A mirror may carry the ID only as metadata.
+    key = _canonical_entity_key(h)
+    path = unquote(urlsplit(h.url).path).casefold()
+    if key and key.partition(":")[2] in path:
+        sc += 0.04
+    download = h.extra.get("pdf_url")
+    if isinstance(download, str) and normalize_url(download) != h.norm_url:
+        sc += 0.02
 
     # Richness & relevance tie-breaker
     rel = h.final_score if h.final_score > 0 else (h.rerank_score if h.rerank_score is not None else min(1.0, h.fused_score))
@@ -503,6 +256,34 @@ def _origin_rank_key(
     if (h.extra or {}).get("pdf_url") or (h.extra or {}).get("citations") or (h.extra or {}).get("stars"):
         sc += 0.03
     return (round(sc, 6), float(rel))
+
+
+def competing_titles(hits: list[SearchHit], question: str) -> set[str]:
+    """Find siblings with a different qualifier in the same position of a title.
+
+    Three shared neighbours identify a title template. Require a phrase from the
+    question containing the distinguishing word. Comparisons retain both versions.
+    """
+    from ..extraction.passages import match_tokens
+
+    words = list(match_tokens(question))
+    terms = set(words)
+    pairs = set(zip(words, words[1:], strict=False))
+    slots: dict[tuple[str, str, str], list[tuple[str, str, bool]]] = {}
+    for hit in hits:
+        title = list(match_tokens(hit.title))[:80]
+        for i in range(2, len(title) - 1):
+            before, previous, value, after = title[i - 2:i + 2]
+            selected = (previous, value) in pairs or (value, after) in pairs
+            slots.setdefault((before, previous, after), []).append((hit.url, value, selected))
+    preferred: set[str] = set()
+    conflicting: set[str] = set()
+    for entries in slots.values():
+        chosen = {url for url, _, selected in entries if selected}
+        if chosen and any(word not in terms for _, word, _ in entries):
+            preferred.update(chosen)
+            conflicting.update(url for url, word, _ in entries if word not in terms)
+    return conflicting - preferred
 
 
 def deduplicate_canonical(
@@ -518,10 +299,14 @@ def deduplicate_canonical(
         return [], 0
 
     profiles = [authority_profile(h, pq) for h in hits]
+    subject = lookup_subject(pq.original) if pq else None
+    conflicts = competing_titles(hits, pq.original) if pq else set()
     sigs = []
     for h in hits:
         ckey = _canonical_entity_key(h)
-        ntitle = normalize_title_for_dedup(h.title)
+        # Independent profiles or works often have the same display title. For
+        # identity lookups require matching content or a shared work identifier.
+        ntitle = "" if subject else normalize_title_for_dedup(h.title)
         tgrams = _char_ngrams(ntitle, n=3, stride=1, max_items=150)
         bnorm, bgrams = _body_fingerprint(h)
         sigs.append((ckey, ntitle, tgrams, bnorm, bgrams))
@@ -533,6 +318,8 @@ def deduplicate_canonical(
         for cl in clusters:
             # Compare against cluster anchor and up to 2 recent members
             for member_idx in cl[:3]:
+                if (hits[idx].url in conflicts) != (hits[member_idx].url in conflicts):
+                    continue
                 if _is_content_duplicate(*a_sig, *sigs[member_idx]):
                     cl.append(idx)
                     placed = True
@@ -562,6 +349,9 @@ def deduplicate_canonical(
         best_idx = max(cl, key=lambda i: _origin_rank_key(hits[i], profiles[i], earliest))
         winner = hits[best_idx]
         w_prof = profiles[best_idx]
+        if (w_prof.tier == "standard" and earliest is not None and _hit_pub_date(winner) == earliest
+                and any(d > earliest for d in dates)):
+            w_prof = AuthorityProfile(0.80, "authoritative", "较早发布")
         w_dom = url_domain(winner.url)
 
         also_seen: list[str] = []
@@ -578,8 +368,15 @@ def deduplicate_canonical(
             if odom and odom not in seen_doms:
                 seen_doms.add(odom)
                 also_seen.append(odom)
-            # Merge useful metadata & cross-provider consensus without overwriting winner's canonical URL
-            winner.merge(other)
+            # A repost can corroborate a document but cannot supply excerpts,
+            # authorship or image labels for the canonical page.
+            if winner.norm_url == other.norm_url:
+                winner.merge(other)
+            elif sigs[best_idx][0] and sigs[best_idx][0] == sigs[i][0]:
+                # Bibliographic counts describe the identified work across its landing pages.
+                for field in ("citations", "doi", "arxiv_id", "pdf_url"):
+                    if field in other.extra:
+                        winner.extra.setdefault(field, other.extra[field])
             for s_name in other.sources or [other.source]:
                 if s_name and s_name not in winner.sources:
                     winner.sources.append(s_name)
@@ -628,81 +425,7 @@ def deduplicate_canonical(
 
 # --------------------------------------------------------------------------- Strict Precision Relevance Gate
 
-_TYPE_CUE_STRIP_RE = re.compile(
-    r"\b(paper|papers|arxiv|preprint|news|article|repository|repo|repos|recommend|recommended|"
-    r"photo|photos|picture|pictures|image|images|video|videos|tutorial|docs|documentation)\b"
-    r"|(论文|文献|新闻|资讯|推荐|一下|请问|谢谢|开源|代码库|最新消息|综述|照片|图片|视频|教程|官方文档|文档)",
-    re.I,
-)
-
-# High-frequency geographic / corporate / generic intent tokens that MUST NOT satisfy a query
-# by themselves when distinctive proper-noun / brand / technical anchors exist.
-_GENERIC_LOW_IDF: set[str] = {
-    # Chinese provinces, major cities & region suffixes
-    "中国", "全国", "国内", "北京", "上海", "深圳", "广州", "贵阳", "贵州", "杭州", "成都", "重庆",
-    "武汉", "西安", "南京", "苏州", "天津", "长沙", "郑州", "青岛", "大连", "厦门", "福州", "合肥",
-    "昆明", "南宁", "海口", "海南", "江苏", "浙江", "广东", "河南", "四川", "湖南", "湖北", "福建",
-    "山东", "陕西", "广西", "云南", "河北", "山西", "辽宁", "吉林", "黑龙江", "安徽", "江西", "甘肃",
-    "青海", "新疆", "西藏", "宁夏", "内蒙古", "香港", "澳门", "台湾", "高新区", "新区", "开发区",
-    # Chinese corporate / industry / legal / search-intent generics
-    "有限", "责任", "公司", "有限公司", "有限责任公司", "股份有限公司", "集团有限公司", "集团", "企业",
-    "办公", "商业", "管理", "商业管理", "服务", "数据", "科技", "信息", "贸易", "商贸", "咨询",
-    "文化", "传媒", "发展", "实业", "投资", "工程", "建筑", "网络", "电子", "软件", "技术", "中心",
-    "厂家", "工厂", "门店", "连锁", "品牌", "平台", "机构", "单位", "学校", "大学", "医院",
-    "法定", "代表", "代表人", "法定代表人", "法人", "注册", "资本", "注册资本", "地址", "电话", "官网",
-    "官方网站", "简介", "介绍", "工商", "工商信息", "工商注册", "企查查", "天眼查", "爱企查", "启信宝",
-    "水滴信用", "年报", "股东", "高管", "总经理", "董事长", "总裁", "创始人", "创办", "成立", "日期",
-    "成立日期", "经营", "范围", "经营范围", "统一", "社会", "信用", "代码", "统一社会信用代码", "信用代码",
-    "任职", "履历", "简历", "招聘", "求职", "职位", "岗位", "资料", "查询", "搜索", "最新", "消息",
-    "新闻", "报道", "文章", "评测", "实测", "对比", "比较", "推荐", "教程", "指南", "文档", "问题",
-    "方法", "原理", "特点", "区别", "差异", "架构", "方案", "报告", "论文", "开源", "项目",
-    "框架", "工具", "系统", "模型", "照片", "图片", "视频", "头像", "怎么", "如何", "什么", "哪些",
-    "开启", "使用", "模式", "安装", "配置", "详解", "总结", "简短", "背景", "情况", "核心", "吞吐", "性能",
-    # English corporate / geographic / generic modifiers
-    "co", "ltd", "limited", "inc", "llc", "corp", "corporation", "company", "companies", "group",
-    "office", "commercial", "management", "service", "services", "technology", "technologies", "tech",
-    "data", "info", "information", "profile", "about", "home", "homepage", "official", "website", "site",
-    "china", "chinese", "guiyang", "guizhou", "beijing", "shanghai", "shenzhen", "guangzhou", "hangzhou",
-    "chengdu", "chongqing", "wuhan", "nanjing", "tianjin", "suzhou", "xian", "changsha", "zhengzhou",
-    "news", "latest", "report", "search", "find", "guide", "tutorial", "docs", "documentation", "paper",
-    "github", "repo", "architecture", "comparison", "review", "photo", "image", "video", "founder", "ceo",
-    "legal", "representative", "registration", "enable", "build", "mode", "summary", "how", "what", "who",
-}
-
-_ZH_REGION_PREFIXES = (
-    "贵州省", "贵阳市", "北京市", "上海市", "深圳市", "广州市", "杭州市", "成都市", "重庆市",
-    "武汉市", "西安市", "南京市", "苏州市", "天津市", "长沙市", "郑州市", "江苏省", "浙江省",
-    "广东省", "河南省", "四川省", "湖南省", "湖北省", "福建省", "山东省", "陕西省", "海南省",
-    "贵州", "贵阳", "北京", "上海", "深圳", "广州", "杭州", "成都", "重庆", "武汉", "西安",
-    "南京", "苏州", "天津", "长沙", "郑州", "江苏", "浙江", "广东", "河南", "四川", "湖南",
-    "湖北", "福建", "山东", "陕西", "海南", "中国", "中华",
-)
-_ZH_INDUSTRY_SUFFIXES = (
-    "电子商务", "商业管理", "信息咨询", "企业管理", "物业管理", "物业服务", "数据服务", "信息技术",
-    "科技发展", "文化传媒", "供应链管理", "供应链", "新材料", "商业", "办公", "管理", "数据", "服务",
-    "科技", "信息", "网络", "电子", "贸易", "商贸", "投资", "咨询", "文化", "传媒", "教育", "医疗",
-    "能源", "工程", "建筑", "制造", "汽车", "物流", "餐饮", "食品", "实业", "农业", "环保", "金融",
-    "软件", "智能", "生物", "医药", "物业", "装饰", "设计", "材料",
-)
-_ZH_COMPANY_RE = re.compile(
-    r"([\u4e00-\u9fff（）()·]{4,24}?(?:有限责任公司|股份有限公司|集团有限公司|有限公司))"
-)
-_QUOTED_RE = re.compile(r'["“]([^"”]{2,48})["”]')
-
-# Culinary / tourism decoy guards for polysemous short CJK names (e.g. 白巧 vs 白巧克力 / 抹茶甜品)
-_CULINARY_QUERY_RE = re.compile(r"(巧克力|甜品|奶茶|蛋糕|抹茶|烘焙|零食|美食|餐厅|菜系|小吃|冰淇淋|粽子|饮品|咖啡)")
-_CULINARY_PAGE_RE = re.compile(r"(巧克力|抹茶|甜品节|甜品|奶茶|冰淇淋|粽子|菜系|餐厅|零食连锁|蛋糕|烘焙|商超|十大景点|旅游攻略)")
-_COMPARISON_QUERY_RE = re.compile(
-    r"(\bvs\.?\b|\bversus\b|\bcompare\b|\bcomparison\b|\bdifferences?\b|对比|比较|区别|差异|优缺点|横向评测)",
-    re.I,
-)
-_COMPOUND_BRAND_SUFFIXES_Q = (
-    "数据", "科技", "办公", "软件", "集团", "智能", "生物", "医药", "网络", "传媒", "医疗", "资本",
-)
-_SPACED_SPEC_RE = re.compile(r"\b(pep|rfc|iso|ieee|cve|eip|bip|jep)[-\s_]*0*(\d{1,6}(?:-\d{1,6})?)\b", re.I)
-_FALSE_SUBSTRING_COMPOUNDS: dict[str, re.Pattern] = {
-    "白巧": re.compile(r"白巧(?:克力|克|抹茶|慕斯|拿铁|酱|脆|味|莓|饼|甜品|蛋糕|奶茶|芝士|布丁|冰|卷|派|酥)"),
-}
+_SPACED_SPEC_RE = re.compile(r"\b([a-z]{2,})[- _]+0*(\d+(?:-\d+)?)\b", re.I)
 
 
 @dataclass
@@ -712,135 +435,19 @@ class QueryAnchorSpec:
     distinctive_terms: list[str]
     context_terms: list[str]
     all_terms: tuple[str, ...]
-    is_culinary_query: bool = False
     is_comparison_query: bool = False
-
-
-_ZH_COMP_LEADING_NOISE_RE = re.compile(
-    r"^.*?(?:的|与|和|在|由|从|对|访|是|为|向|称|据|看|关于|加入|创办|创立|旗下|来自|位于)"
-)
-
-
-def extract_zh_company_info(text: str) -> list[dict[str, str]]:
-    """Decompose Chinese corporate names into ``{full, city, brand, industry}``."""
-    out: list[dict[str, str]] = []
-    seen: set[str] = set()
-    for m in _ZH_COMPANY_RE.finditer(text or ""):
-        full = m.group(1)
-        # Trim sentence verbs/particles that regex accidentally swallowed before a province/city prefix
-        # e.g. "访贵州人和致远数据服务有限责任公司" -> "贵州人和致远数据服务有限责任公司"
-        if not any(full.startswith(pfx) for pfx in _ZH_REGION_PREFIXES):
-            best_pos = -1
-            for pfx in _ZH_REGION_PREFIXES:
-                idx = full.find(pfx)
-                if 0 < idx < len(full) - 6 and (best_pos == -1 or idx < best_pos):
-                    best_pos = idx
-            if best_pos > 0:
-                full = full[best_pos:]
-            else:
-                trimmed = _ZH_COMP_LEADING_NOISE_RE.sub("", full)
-                if len(trimmed) >= 6:
-                    full = trimmed
-        if full in seen or len(full) < 6:
-            continue
-        seen.add(full)
-        body = re.sub(r"(有限责任公司|股份有限公司|集团有限公司|有限公司)$", "", full)
-        city = ""
-        for pfx in _ZH_REGION_PREFIXES:
-            if body.startswith(pfx) and len(body) - len(pfx) >= 2:
-                city = pfx.rstrip("省市")
-                body = body[len(pfx) :]
-                break
-        industries: list[str] = []
-        changed = True
-        while changed and len(body) > 2:
-            changed = False
-            for ind in _ZH_INDUSTRY_SUFFIXES:
-                if body.endswith(ind) and len(body) - len(ind) >= 2:
-                    industries.insert(0, ind)
-                    body = body[: -len(ind)]
-                    changed = True
-                    break
-        brand = body.strip()
-        if len(brand) >= 2:
-            out.append(
-                {
-                    "full": full,
-                    "city": city,
-                    "brand": brand,
-                    "brand_plus": (brand + industries[0]) if industries else brand,
-                    "industry": "".join(industries),
-                }
-            )
-    return out
+    subject: LookupSubject | None = None
 
 
 def has_zh_full_company_name(text: str) -> bool:
-    return bool(_ZH_COMPANY_RE.search(text or ""))
-
-
-# Chinese function words / question words: never valid as a standalone distinctive anchor.
-_ZH_FUNCTION_CHARS = set("的了是在和与及或把被让给从到为以于而但就也都还又很太更最个位名条篇张份次种样里上下中前后左右第")
-_ZH_NON_ENTITY_TOKENS = {
-    "什么", "怎么", "如何", "为什么", "为何", "哪些", "哪个", "哪里", "多少", "是谁", "有没有", "是不是",
-    "能否", "可以", "应该", "需要", "想要", "希望", "请问", "谢谢", "一下", "关于", "对于", "以及", "或者",
-    "还是", "但是", "因为", "所以", "如果", "这个", "那个", "这些", "那些", "他们", "她们", "我们", "你们",
-    "自己", "现在", "最近", "目前", "今天", "昨天", "明天", "今年", "去年", "时候", "地方", "东西", "事情",
-    "方向", "内容", "部分", "意思", "结果", "原因", "影响", "作用", "优势", "缺点", "优点", "要求", "条件",
-    "标准", "流程", "步骤", "过程", "状态", "水平", "能力", "性能", "速度", "效率", "情况", "方面", "方式",
-}
-
-
-# Substrings that disqualify a token from being an entity anchor. A token containing a question
-# word ("法人是谁") or a corporate attribute ("法定代表人") describes the request, not the target,
-# and as a mandatory anchor it silently rejects genuine hits.
-_ZH_QUESTION_SUBSTRINGS = (
-    "谁", "什么", "怎么", "如何", "哪些", "哪个", "哪里", "多少", "吗", "呢", "是不是", "有没有", "能否",
-)
-_ZH_FACET_SUBSTRINGS = (
-    "法人", "法定代表", "股东", "高管", "董事长", "总经理", "监事", "董事", "注册资本", "实缴", "经营范围",
-    "信用代码", "成立日期", "工商", "企查查", "天眼查", "爱企查", "启信宝", "水滴信用", "股权", "年报",
-    "参保", "对外投资", "分支机构", "实控人", "实际控制人", "受益所有人", "董监高", "主要人员",
-)
-
-
-_ZH_PARTICLE_EDGE_CHARS = set("的了着过吗呢吧啊哦嘛")
-
-
-def _is_cjk_anchor_token(tok: str) -> bool:
-    """True when a short CJK token is a genuine entity/name rather than a function-word fragment."""
-    if len(tok) < 2 or tok in _ZH_NON_ENTITY_TOKENS or tok in _GENERIC_LOW_IDF:
-        return False
-    if any(w in tok for w in _ZH_QUESTION_SUBSTRINGS):
-        return False
-    if any(w in tok for w in _ZH_FACET_SUBSTRINGS):
-        return False
-    if all(ch in _ZH_FUNCTION_CHARS for ch in tok):
-        return False
-    # Reject 2-char particle fragments ("他的", "去了") without killing proper brands ("华为", "阿里", "人和", "中兴")
-    if len(tok) == 2 and (tok[0] in _ZH_PARTICLE_EDGE_CHARS or tok[-1] in _ZH_PARTICLE_EDGE_CHARS):
-        return False
-    # Reject 3+ char fragments that merely glue a function word onto a generic noun ("的照片", "的区别")
-    if len(tok) >= 3 and (tok[0] in _ZH_FUNCTION_CHARS or tok[-1] in _ZH_FUNCTION_CHARS):
-        core = tok.strip("".join(_ZH_FUNCTION_CHARS))
-        if len(core) < 2 or core in _ZH_NON_ENTITY_TOKENS or core in _GENERIC_LOW_IDF:
-            return False
-    return True
-
-
-def _clean_terms(q: str) -> tuple[str, ...]:
-    cleaned = re.sub(r"\s+", " ", _TYPE_CUE_STRIP_RE.sub(" ", q or "")).strip(" ?？!！,，。") or (q or "")
-    toks = tokenize_for_match(cleaned)
-    if toks:
-        return toks
-    return tokenize_for_match(q or "")
+    return bool(extract_zh_company_info(text))
 
 
 def _query_term_sets(pq: ParsedQuery) -> list[tuple[str, ...]]:
     sets: list[tuple[str, ...]] = []
     seen: set[tuple[str, ...]] = set()
     for cand in [pq.search_query] + list(pq.neural_queries or []):
-        t = _clean_terms(cand)
+        t = tokenize_for_match(cand)
         if t and t not in seen:
             seen.add(t)
             sets.append(t)
@@ -848,128 +455,90 @@ def _query_term_sets(pq: ParsedQuery) -> list[tuple[str, ...]]:
 
 
 def extract_query_anchors(pq: ParsedQuery) -> QueryAnchorSpec:
-    """Identify mandatory quoted phrases, Chinese corporate trade names, and high-IDF distinctive anchors."""
-    raw_blob = f"{pq.original or ''} {pq.search_query or ''}"
-    quoted: list[str] = []
-    seen_q: set[str] = set()
-    for m in _QUOTED_RE.finditer(raw_blob):
-        qstr = m.group(1).strip()
-        nq = _NON_ALNUM_CJK_RE.sub("", qstr.lower())
-        if len(nq) >= 2 and nq not in seen_q:
-            seen_q.add(nq)
-            quoted.append(qstr)
+    from .intent_guard import build_intent
 
-    companies = extract_zh_company_info(raw_blob)
-    all_terms = _clean_terms(pq.search_query or pq.original or "")
+    intent = build_intent(pq.original or pq.search_query)
+    terms = tokenize_for_match(pq.search_query)
+    if intent.subject:
+        # Occupation, previous affiliations and publishing platforms are useful
+        # context. A byline on an independent site need not repeat those clues.
+        return QueryAnchorSpec(list(intent.quoted), [], [intent.subject.value.casefold()],
+                               list(intent.soft_terms), terms, subject=intent.subject)
+    anchors = list(dict.fromkeys(a.casefold() for a in (*intent.anchors, *pq.core_entities)
+                                 if a and a.casefold() in intent.question.casefold()))
+    # A category descriptor in a multi-term question is a facet. Requiring a
+    # company's own page to repeat the generic description can remove it entirely.
+    if pq.category and anchors:
+        from ..lexicon import infer_topic
 
-    distinctive: list[str] = []
-    context: list[str] = []
-    seen_d: set[str] = set()
+        quoted = {phrase.casefold() for phrase in intent.quoted}
+        subjects = [a for a in anchors if a in quoted or is_compound(a) or infer_topic(a) != pq.category]
+        if not subjects:
+            # If the only tagged entity describes the requested type, preserve a
+            # separate, literal subject supplied by the caller. Do not invent a name.
+            remainder = [part for part in pq.search_query.casefold().split() if part not in anchors]
+            if len(remainder) == 1 and remainder[0] not in anchors and len(remainder[0]) >= 2:
+                subjects = remainder
+        anchors = subjects or anchors
+    # In a conversational Latin query, the reference corpus can separate rare
+    # subject words from ubiquitous framing. Keep both sides if no clear gap exists.
+    words = [a for a in anchors if a.isascii() and a.isalpha() and a not in intent.quoted]
+    if len(words) >= 4:
+        from ..lexicon import frequencies
 
-    def _add_dist(tok: str) -> None:
-        t = tok.strip().lower()
-        if len(t) >= 2 and t not in _GENERIC_LOW_IDF and t not in seen_d:
-            seen_d.add(t)
-            distinctive.append(t)
-
-    # 1. Corporate brand trade names (字号) have top anchor priority
-    comp_fulls = [c["full"] for c in companies]
-    for comp in companies:
-        _add_dist(comp["brand"])
-        if comp["city"]:
-            context.append(comp["city"].lower())
-        for ind in _ZH_INDUSTRY_SUFFIXES:
-            if ind in comp["industry"]:
-                context.append(ind)
-
-    # 1b. Compound short Chinese brands (e.g. "人和数据" in "人和数据江南", "优创办公") & spaced specs ("PEP 703")
-    _brand_bad_chars = set("他她它我你这那哪谁什怎吗呢吧啊的了着过")
-    compound_brands: list[str] = []
-    for sfx in _COMPOUND_BRAND_SUFFIXES_Q:
-        for m_cb in re.finditer(rf"([\u4e00-\u9fff]{{2}}){sfx}", raw_blob):
-            cb = m_cb.group(0)
-            stem = m_cb.group(1)
-            if any(cb in full for full in comp_fulls):
-                continue
-            if any(ch in _brand_bad_chars for ch in stem) or not _is_cjk_anchor_token(stem):
-                continue
-            _add_dist(cb)
-            compound_brands.append(cb)
-
-    spaced_spec_words: set[str] = set()
-    for m_sp in _SPACED_SPEC_RE.finditer(raw_blob):
-        spec_id = f"{m_sp.group(1).lower()} {m_sp.group(2).lower()}"
-        _add_dist(spec_id)
-        spaced_spec_words.add(m_sp.group(1).lower())
-        spaced_spec_words.add(m_sp.group(2).lower())
-
-    # 2. Explicit core entities (decomposing any Chinese company names inside core_entities too!)
-    for ent in pq.core_entities or []:
-        ent_s = ent.strip()
-        if not ent_s:
-            continue
-        m_ent = _SPACED_SPEC_RE.fullmatch(ent_s)
-        if m_ent:
-            _add_dist(f"{m_ent.group(1).lower()} {m_ent.group(2).lower()}")
-            continue
-        if len(ent_s) == 4 and any(ent_s.endswith(sfx) for sfx in _COMPOUND_BRAND_SUFFIXES_Q):
-            if not any(ent_s in full for full in comp_fulls) and _is_cjk_anchor_token(ent_s[:2]):
-                _add_dist(ent_s)
-                if ent_s not in compound_brands:
-                    compound_brands.append(ent_s)
-                continue
-        ent_comps = extract_zh_company_info(ent_s)
-        if ent_comps:
-            for c in ent_comps:
-                _add_dist(c["brand"])
-        else:
-            for tok in tokenize_for_match(ent_s) or (ent_s.lower(),):
-                if any(tok in cb for cb in compound_brands) or tok in spaced_spec_words:
-                    continue
-                if _is_cjk_anchor_token(tok):
-                    _add_dist(tok)
-                else:
-                    if tok not in context:
-                        context.append(tok)
-
-    # 3. Remaining non-generic query tokens
-    for tok in all_terms:
-        if any(tok in cb for cb in compound_brands) or tok in spaced_spec_words:
-            continue
-        if tok in _GENERIC_LOW_IDF or not _is_cjk_anchor_token(tok):
-            if tok not in context:
-                context.append(tok)
-        else:
-            if any(comp["full"] == tok for comp in companies):
-                continue
-            _add_dist(tok)
-
-    # Also capture standalone 2-4 char CJK tokens separated by spaces in search_query (e.g. "白巧 贵阳")
-    for part in re.split(r"[\s,，。？！\"“”]+", pq.search_query or ""):
-        if any(part in cb or cb in part for cb in compound_brands) or any(part in full for full in comp_fulls):
-            continue
-        if re.fullmatch(r"[\u4e00-\u9fff]{2,4}", part) and part not in _GENERIC_LOW_IDF:
-            if _is_cjk_anchor_token(part):
-                _add_dist(part)
-
-    return QueryAnchorSpec(
-        quoted_phrases=quoted,
-        companies=companies,
-        distinctive_terms=distinctive,
-        context_terms=list(dict.fromkeys(context)),
-        all_terms=all_terms,
-        is_culinary_query=bool(_CULINARY_QUERY_RE.search(raw_blob)),
-        is_comparison_query=bool(_COMPARISON_QUERY_RE.search(raw_blob)),
-    )
+        counts = frequencies()
+        levels = sorted({counts.get(word, 0) + 1 for word in words})
+        if len(levels) > 1:
+            lower, upper = max(zip(levels, levels[1:], strict=False), key=lambda pair: pair[1] / pair[0])
+            if upper >= 10 * lower:
+                anchors = [a for a in anchors if a not in words or counts.get(a, 0) + 1 <= lower]
+    if not anchors:
+        anchors.extend(terms)
+    context_text = pq.search_query
+    for company in intent.companies:
+        # The legal-form suffix is shared by independent organizations. Only the
+        # requested place, trade or other query terms corroborate a short brand.
+        context_text = context_text.replace(company["full"], f" {company['city']} {company['industry']} ")
+    context = [t for t in tokenize_for_match(context_text) if not any(t in a for a in anchors)]
+    # Enumerated identifiers can each have their own primary source.
+    enumerated = len(anchors) >= 2 and bool(re.search(r"[,、，;/]", intent.question))
+    return QueryAnchorSpec(list(intent.quoted), list(intent.companies), anchors, context, terms, enumerated)
 
 
-def _anchor_matches_text(anchor: str, text_low: str, norm_text: str, is_culinary_query: bool) -> bool:
+@lru_cache(maxsize=4096)
+def _version_anchor(anchor: str) -> re.Pattern[str] | None:
+    pair = re.fullmatch(r"([a-z][a-z0-9]+) (\d+(?:\.\d+)+)", anchor)
+    if not pair:
+        return None
+    # Product and exact version can have a short intervening label in a title.
+    # Digits in the gap would allow a different version to borrow this match.
+    product, version = map(re.escape, pair.groups())
+    return re.compile(rf"(?<![a-z0-9_]){product}(?:[ -]+[a-z]+){{0,2}}[ -]+v?{version}(?![a-z0-9]|\.\d)")
+
+
+@lru_cache(maxsize=4096)
+def _translated_anchor(anchor: str) -> re.Pattern[str] | None:
+    if not re.fullmatch(r"[\u3400-\u9fff]+", anchor):
+        return None
+    from ..lexicon import dictionaries
+
+    glosses, chars = dictionaries()
+    gloss = glosses.get(anchor.translate(chars), "")
+    # Only accept the full multi-word gloss of a single corpus entry. Joining
+    # translations of fragments can invent entities that the document never named.
+    if not re.fullmatch(r"[a-z]+(?: [a-z]+)+", gloss):
+        return None
+    return re.compile(rf"(?<![a-z]){re.escape(gloss)}(?![a-z])")
+
+
+def _anchor_matches_text(anchor: str, text_low: str, norm_text: str) -> bool:
     """Check whether ``anchor`` genuinely matches ``text_low`` (guarding polysemous false substrings)."""
     a = anchor.lower()
-    if a in _FALSE_SUBSTRING_COMPOUNDS and not is_culinary_query:
-        cleaned = _FALSE_SUBSTRING_COMPOUNDS[a].sub(" ", text_low)
-        if a not in cleaned:
-            return False
+    version = _version_anchor(a)
+    if version:
+        return bool(version.search(text_low))
+    translated = _translated_anchor(a)
+    if translated and translated.search(text_low):
         return True
     # Spaced specification IDs: "pep 703" matches "pep 703", "pep-703", "pep-0703", "pep0703"
     m_sp = _SPACED_SPEC_RE.fullmatch(a)
@@ -979,7 +548,7 @@ def _anchor_matches_text(anchor: str, text_low: str, norm_text: str, is_culinary
             return True
         return False
     # Compound Chinese short brand ("人和数据" -> matches "人和数据" OR "人和致远数据服务" within 0..4 CJK chars)
-    if len(a) == 4 and any(a.endswith(sfx) for sfx in _COMPOUND_BRAND_SUFFIXES_Q) and re.fullmatch(r"[\u4e00-\u9fff]{4}", a):
+    if is_compound(a):
         if a in text_low:
             return True
         stem, sfx = a[:2], a[2:]
@@ -1009,7 +578,7 @@ def _is_wrong_chinese_company(h: SearchHit, companies: list[dict[str, str]]) -> 
         if comp["brand"] in blob:
             if comp["city"] and comp["city"] in blob:
                 return False  # brand + city
-            if any(ind in blob for ind in _ZH_INDUSTRY_SUFFIXES if ind and ind in comp["industry"]):
+            if any(ind in blob for ind in tokenize_for_match(comp["industry"])):
                 return False  # brand + industry (city simply not repeated on this page)
 
     # 2. Positive evidence of a DIFFERENT company in the title.
@@ -1029,12 +598,9 @@ def _is_wrong_chinese_company(h: SearchHit, companies: list[dict[str, str]]) -> 
             continue
         if comp["city"] and comp["city"] in blob:
             continue  # city matches -> same company
-        if any(ind in blob for ind in _ZH_INDUSTRY_SUFFIXES if ind and ind in comp["industry"]):
+        if any(ind in blob for ind in tokenize_for_match(comp["industry"])):
             continue  # target industry present -> same company
-        other_industry = any(
-            ind in blob and ind not in comp["industry"] for ind in _ZH_INDUSTRY_SUFFIXES
-        )
-        if other_industry or _ZH_COMPANY_RE.search(blob):
+        if extract_zh_company_info(blob):
             return True
     return False
 
@@ -1069,24 +635,56 @@ def _anchor_only_inside_other_company(h: SearchHit, spec: QueryAnchorSpec) -> bo
     return False
 
 
-def compute_precision_score(h: SearchHit, pq: ParsedQuery) -> tuple[float, float, float]:
-    """Return ``(relevance_score, best_term_coverage, entity_coverage)`` in 0..1."""
-    term_sets = _query_term_sets(pq)
-    spec = extract_query_anchors(pq)
-    title_low = (h.title or "").lower()
-    url_low = (h.url or "").lower()
-    body_low = f"{h.snippet or ''} {(h.text or '')[:1500]}".lower()
-    joined = f"{title_low} {body_low} {url_low}"
-    norm_joined = _NON_ALNUM_CJK_RE.sub("", joined)
+def technical_query_terms(pq: ParsedQuery) -> set[str]:
+    """Literal identifiers supplied by the caller for this vertical."""
+    if pq.category not in ("documentation", "github") and not {"code", "docs"}.intersection(pq.verticals):
+        return set()
+    return set(re.findall(r"[a-z][a-z0-9_+#.-]*", pq.original.lower()))
 
+
+def technical_source(h: SearchHit, pq: ParsedQuery, terms: set[str]) -> str:
+    """Use agreement between title, address and provider metadata as evidence of identity."""
+    parts = urlsplit(h.url)
+    path = [seg.casefold() for seg in parts.path.split("/") if seg]
+    labels = (parts.hostname or "").casefold().split(".")[:-1]
+    title = h.title.casefold()
+    if (pq.want_repos or pq.category == "github" or "code" in pq.verticals) and len(path) == 2:
+        owner, repo = path
+        repo = repo.removesuffix(".git")
+        if (h.category == "github" or f"{owner}/{repo}" in title) and repo in terms:
+            return "repo"
+    identifiers = set(re.findall(r"[a-z0-9]+", title))
+    if terms and terms <= identifiers:
+        if terms.intersection(labels):
+            return "project_doc"
+        if h.category == "documentation" or any(
+            len(terms.intersection(symbol.split("."))) >= 2
+            for symbol in re.findall(r"[a-z0-9_]+(?:\.[a-z0-9_]+)+", title)
+        ):
+            return "doc"
+    return ""
+
+
+def _precision_score(
+    h: SearchHit, pq: ParsedQuery, spec: QueryAnchorSpec, term_sets: list[tuple[str, ...]],
+    prof: AuthorityProfile, title_low: str, joined: str, norm_joined: str, matched_dist: list[str],
+    lookup_terms: set[str],
+) -> tuple[float, float, float]:
+    """Score a candidate using the query features and anchor matches prepared by the gate."""
     # Prioritize distinctive anchors in coverage so generic words ("贵阳"/"公司"/"Co"/"Ltd") don't inflate score
-    eval_terms = tuple(spec.distinctive_terms) if spec.distinctive_terms else (term_sets[0] if term_sets else ())
+    eval_terms = tuple(lookup_terms) or tuple(spec.distinctive_terms) or (term_sets[0] if term_sets else ())
     best_cov = 0.0
     best_title_cov = 0.0
     best_bg = 0.0
     if eval_terms:
-        t_hits = sum(1 for t in eval_terms if _anchor_matches_text(t, title_low, _NON_ALNUM_CJK_RE.sub("", title_low), spec.is_culinary_query))
-        j_hits = sum(1 for t in eval_terms if _anchor_matches_text(t, joined, norm_joined, spec.is_culinary_query))
+        norm_title = _NON_ALNUM_CJK_RE.sub("", title_low)
+        t_hits = sum(1 for t in eval_terms if _anchor_matches_text(t, title_low, norm_title))
+        if lookup_terms:
+            j_hits = len(lookup_terms)  # verified in the project host, document title or identifier path
+        elif spec.distinctive_terms:
+            j_hits = len(matched_dist)
+        else:
+            j_hits = sum(1 for t in eval_terms if _anchor_matches_text(t, joined, norm_joined))
         denom = 1 if (spec.is_comparison_query and len(eval_terms) >= 2 and j_hits >= 1) else len(eval_terms)
         best_title_cov = min(1.0, t_hits / denom)
         best_cov = min(1.0, j_hits / denom)
@@ -1109,8 +707,7 @@ def compute_precision_score(h: SearchHit, pq: ParsedQuery) -> tuple[float, float
 
     ent_cov = 1.0
     if spec.distinctive_terms:
-        ent_matched = sum(1 for e in spec.distinctive_terms if _anchor_matches_text(e, joined, norm_joined, spec.is_culinary_query))
-        ent_cov = ent_matched / len(spec.distinctive_terms)
+        ent_cov = len(matched_dist) / len(spec.distinctive_terms)
 
     score = 0.42 * best_title_cov + 0.36 * best_cov + 0.10 * best_bg + ctx_bonus
     nq = _NON_ALNUM_CJK_RE.sub("", (pq.search_query or "").lower())
@@ -1127,7 +724,6 @@ def compute_precision_score(h: SearchHit, pq: ParsedQuery) -> tuple[float, float
         elif ent_cov == 0.0:
             score *= 0.10
 
-    prof = authority_profile(h, pq)
     # Authority is a calibration tie-breaker among RELEVANT hits (never rescues 0-anchor hits!)
     if best_cov > 0:
         score = score * (0.86 + 0.20 * prof.score)
@@ -1139,9 +735,96 @@ def compute_precision_score(h: SearchHit, pq: ParsedQuery) -> tuple[float, float
         score *= 0.78
 
     if (pq.category == "image" or "images" in (pq.verticals or [])) and (h.media or {}).get("images"):
-        score += 0.16
+        score += 0.16 * ent_cov
 
     return float(min(1.0, max(0.0, score))), float(best_cov), float(ent_cov)
+
+
+def _score_candidate(
+    h: SearchHit, pq: ParsedQuery, spec: QueryAnchorSpec, term_sets: list[tuple[str, ...]], tech_terms: set[str],
+) -> tuple[float, float, float, AuthorityProfile, str, str, list[str], bool]:
+    title_low = (h.title or "").lower()
+    body_low = f"{h.snippet or ''} {(h.text or '')[:1500]}".lower()
+    labels = [label for im in (h.media or {}).get("images", []) for label in image_labels(im, h.url)]
+    if pq.category == "image" and labels:
+        body_low += " " + " ".join(labels).casefold()
+    h.extra.pop("matched_clues", None)
+    if spec.subject:
+        fields = spec.subject.evidence_fields(url=h.url, title=h.title, author=h.author or "", snippet=h.snippet,
+                                              text=h.text or "", highlights=labels, work=h.extra.get("work"))
+        matched_dist = spec.distinctive_terms if fields else []
+        if fields and spec.subject.clues:
+            h.extra["matched_clues"] = spec.subject.matching_clues(h.title, h.author or "", h.snippet, h.text or "")
+        # Put structured authorship on an equal footing with a title match. The
+        # query string cannot establish identity, even on a high-scoring result.
+        title_low = " ".join(part for part in (h.title, h.author) if part).casefold()
+        joined = f"{title_low} {body_low} {unquote(urlsplit(h.url).path).casefold()}"
+    else:
+        address = urlsplit(h.url)
+        # Reflected query strings are caller input. Only the host and path
+        # can supply independent address evidence for a document.
+        joined = f"{title_low} {body_low} {address.hostname or ''} {unquote(address.path).casefold()}"
+    norm_joined = _NON_ALNUM_CJK_RE.sub("", joined)
+    if not spec.subject:
+        matched_dist = [d for d in spec.distinctive_terms if _anchor_matches_text(d, joined, norm_joined)]
+    prof = authority_profile(h, pq)
+    # In mixed-script lookups, "framework" or "tutorial" in one language need not
+    # occur verbatim on the matching project's own repository or reference page.
+    lookup = False
+    if tech_terms and technical_source(h, pq, tech_terms) in ("repo", "project_doc"):
+        parts = urlsplit(h.url)
+        identity = f"{parts.hostname or ''} {unquote(parts.path)} {title_low}".casefold()
+        lookup = all(t in identity for t in tech_terms)
+    rel, cov, ecov = _precision_score(
+        h, pq, spec, term_sets, prof, title_low, joined, norm_joined, matched_dist, tech_terms if lookup else set(),
+    )
+    return rel, cov, ecov, prof, joined, norm_joined, matched_dist, lookup
+
+
+def _mixed_lookup_terms(pq: ParsedQuery, spec: QueryAnchorSpec) -> set[str]:
+    if spec.subject or spec.companies or not any(not t.isascii() for t in spec.distinctive_terms):
+        return set()
+    return technical_query_terms(pq)
+
+
+def compute_precision_score(h: SearchHit, pq: ParsedQuery) -> tuple[float, float, float]:
+    """Return relevance, best term coverage and entity coverage for a single hit."""
+    spec = extract_query_anchors(pq)
+    rel, cov, ecov, *_ = _score_candidate(h, pq, spec, _query_term_sets(pq), _mixed_lookup_terms(pq, spec))
+    return rel, cov, ecov
+
+
+_EDITION_DIR = re.compile(r"((?:[\w.-]+[-_])?v?)(\d+(?:\.\d+)+)", re.I)
+_DOTTED_NUMBER = re.compile(r"(?<![\d.])\d+(?:\.\d+)+(?!\d|\.\d)")
+
+
+def _prefer_requested_edition(hits: list[SearchHit], question: str) -> list[SearchHit]:
+    """Exclude a conflicting edition only with a matching sibling in the same URL series."""
+    from .intent_guard import _VERSION_RE
+
+    if not _VERSION_RE.search(question):
+        return hits
+    editions = set(_DOTTED_NUMBER.findall(question))
+    if len(editions) != 1:
+        return hits
+    requested = editions.pop()
+    matching_series: set[tuple[str, str]] = set()
+    conflicts: list[set[tuple[str, str]]] = []
+    for hit in hits:
+        url = urlsplit(hit.url)
+        dirs = unquote(url.path).split("/")
+        wrong: set[tuple[str, str]] = set()
+        for i, directory in enumerate(dirs):
+            match = _EDITION_DIR.fullmatch(directory)
+            if match:
+                series = (url.netloc.casefold(), "/".join([*dirs[:i], match[1]]))
+                if match[2] == requested:
+                    matching_series.add(series)
+                else:
+                    wrong.add(series)
+        conflicts.append(wrong)
+    return [h for h, wrong in zip(hits, conflicts, strict=True)
+            if wrong.isdisjoint(matching_series) or requested in _DOTTED_NUMBER.findall(h.title)]
 
 
 def filter_irrelevant_hits(
@@ -1149,65 +832,64 @@ def filter_irrelevant_hits(
     pq: ParsedQuery,
     *,
     strict: bool = True,
+    rescue_limit: int = 0,
 ) -> tuple[list[SearchHit], int]:
     """Strict relevance precision gate: enforces quoted phrases, distinctive high-IDF anchors,
-    polysemy/culinary decoy guards, and cross-company disambiguation BEFORE returning to the Agent.
+    co-occurrence and cross-company disambiguation BEFORE returning to the Agent.
 
     Returns ``(clean_hits, dropped_noise_count)``.
     """
     if not hits:
         return [], 0
+    from .intent_guard import build_intent, image_name_in, requested_image_names
+
     term_sets = _query_term_sets(pq)
-    if not term_sets:
+    if not term_sets and not lookup_subject(pq.original):
         return hits, 0
 
     spec = extract_query_anchors(pq)
-    primary_terms = term_sets[0]
+    is_image_request = pq.category == "image" or "images" in pq.verticals
+    names = requested_image_names(build_intent(pq.original)) if is_image_request and strict else set()
+    tech_terms = _mixed_lookup_terms(pq, spec)
+    primary_terms = term_sets[0] if term_sets else ()
     has_distinctive = bool(spec.distinctive_terms)
-    scored_rows: list[tuple[SearchHit, float, float, float, AuthorityProfile, str, str, list[str]]] = []
+    scored_rows: list[tuple[SearchHit, float, float, float, AuthorityProfile, str, str, list[str], bool]] = []
     entity_hit_count = 0
     multi_anchor_hit_count = 0
 
     for h in hits:
-        title_low = (h.title or "").lower()
-        body_low = f"{h.snippet or ''} {(h.text or '')[:1500]}".lower()
-        joined = f"{title_low} {body_low} {(h.url or '').lower()}"
-        norm_joined = _NON_ALNUM_CJK_RE.sub("", joined)
-        rel, cov, ecov = compute_precision_score(h, pq)
-        prof = authority_profile(h, pq)
-        matched_dist = [
-            d for d in spec.distinctive_terms if _anchor_matches_text(d, joined, norm_joined, spec.is_culinary_query)
-        ]
-        if has_distinctive and ecov > 0:
+        rel, cov, ecov, prof, joined, norm_joined, matched_dist, lookup = _score_candidate(h, pq, spec, term_sets, tech_terms)
+        if matched_dist:
             entity_hit_count += 1
         if len(matched_dist) >= 2:
             multi_anchor_hit_count += 1
-        scored_rows.append((h, rel, cov, ecov, prof, joined, norm_joined, matched_dist))
+        scored_rows.append((h, rel, cov, ecov, prof, joined, norm_joined, matched_dist, lookup))
 
     kept: list[SearchHit] = []
+    partial: list[tuple[float, SearchHit]] = []
+    settings = get_settings()
     dropped = 0
-    for h, rel, cov, ecov, prof, joined, norm_joined, matched_dist in scored_rows:
-        is_image_verified = (
-            (pq.category == "image" or "images" in (pq.verticals or []))
-            and bool((h.media or {}).get("images"))
-            and h.source in ("so360_images", "wikimedia_images")
-        )
+    for h, rel, cov, ecov, prof, joined, _, matched_dist, lookup in scored_rows:
+        has_requested_media = (pq.category == "image" or "images" in pq.verticals) and bool((h.media or {}).get("images"))
+        is_image_verified = has_requested_media and bool(matched_dist) and len(matched_dist) == len(spec.distinctive_terms)
+        if len(names) >= 2 and not spec.is_comparison_query:
+            # A lead can be a text article or an image-index record. Keep the
+            # same disambiguating names in both, including beyond the snippet.
+            if not all(image_name_in(joined, name) or (h.text and image_name_in(h.text, name)) for name in names):
+                dropped += 1
+                continue
         is_neural_only = (h.sources == ["neural"]) or (not h.sources and h.source == "neural")
 
         # 1. Exact quoted phrase enforcement: if caller wrote "优创办公", hits MUST contain it!
-        if spec.quoted_phrases and not is_image_verified:
+        if spec.quoted_phrases:
             missing_quote = False
             for qp in spec.quoted_phrases:
-                if not _anchor_matches_text(qp, joined, norm_joined, spec.is_culinary_query):
+                if spec.subject and matched_dist and qp.casefold().lstrip("@") == spec.subject.value.casefold().lstrip("@"):
+                    continue
+                if qp.casefold() not in joined.casefold():
                     missing_quote = True
                     break
             if missing_quote:
-                dropped += 1
-                continue
-
-        # 2. Culinary / tourism decoy rejection on non-culinary entity/company queries
-        if not spec.is_culinary_query and (spec.companies or any(k in _FALSE_SUBSTRING_COMPOUNDS for k in spec.distinctive_terms)):
-            if _CULINARY_PAGE_RE.search(h.title or ""):
                 dropped += 1
                 continue
 
@@ -1228,7 +910,7 @@ def filter_irrelevant_hits(
             continue
 
         # 5b. An anchor that only survives inside ANOTHER company's legal name is a false match
-        if strict and not is_image_verified and _anchor_only_inside_other_company(h, spec):
+        if strict and _anchor_only_inside_other_company(h, spec):
             dropped += 1
             continue
 
@@ -1242,6 +924,7 @@ def filter_irrelevant_hits(
             strict
             and not is_image_verified
             and not spec.is_comparison_query
+            and not lookup
             and len(spec.distinctive_terms) >= 2
             and len(matched_dist) < 2
             and not has_exact_full_company
@@ -1253,7 +936,7 @@ def filter_irrelevant_hits(
             # Even when 0 full-co-occurrence surface snippets exist yet, NEVER accept a bare 2-char
             # polysemous CJK token ("江南", "白巧", "人和") alone with zero other anchor or context match!
             if len(matched_dist) == 1 and re.fullmatch(r"[\u4e00-\u9fff]{2}", matched_dist[0]):
-                meaningful_ctx = [c for c in spec.context_terms if len(c) >= 2 and c not in ("公司", "企业", "数据", "科技", "信息")]
+                meaningful_ctx = [c for c in spec.context_terms if len(c) >= 2]
                 if not meaningful_ctx or not any(c in joined for c in meaningful_ctx):
                     dropped += 1
                     continue
@@ -1282,26 +965,26 @@ def filter_irrelevant_hits(
                 dropped += 1
                 continue
 
-            # 9. Multi-term incidental single-word match gate (comparison queries allow matching any 1 compared entity)
-            if (
-                not spec.is_comparison_query
-                and len(primary_terms) >= 3
-                and cov < 0.28
-                and (not has_distinctive or ecov < 0.34)
-            ):
+            # Only a soft lexical/quality miss can enter the fallback pool. Every hard
+            # constraint above (including identity, quotes and stale-index checks) still applies.
+            incidental = (
+                not spec.is_comparison_query and len(primary_terms) >= 3
+                and cov < 0.28 and (not has_distinctive or ecov < 0.34)
+            )
+            if incidental or (prof.tier == "low" and rel < 0.35) or (rel < 0.16 and not is_image_verified):
+                if rescue_limit and not spec.quoted_phrases and cov >= settings.rescue_min_coverage and prof.tier != "low":
+                    partial.append((rel, h))
                 dropped += 1
                 continue
 
-            # 10. Low-tier directory/aggregator with weak match
-            if prof.tier == "low" and rel < 0.35:
-                dropped += 1
-                continue
-
-            # 11. Absolute minimum relevance floor (rejects accidental deep-body/URL substring hits)
-            if rel < 0.16 and not is_image_verified:
-                dropped += 1
-                continue
-
+        name_only = bool(spec.subject and spec.subject.clues and not h.extra.get("matched_clues"))
+        if strict and (name_only or (not lookup and not is_image_verified and not spec.is_comparison_query and cov < 0.5 and not has_exact_full_company)):
+            h.extra["low_confidence"] = True
+        else:
+            h.extra.pop("low_confidence", None)
+        h.extra.pop("_lookup_precision", None)
+        if lookup:
+            h.extra["_lookup_precision"] = (pq.original, rel)
         # Populate fast precision baseline if rerank hasn't set scores yet
         h.extra["authority_tier"] = prof.tier
         h.extra["authority_label"] = prof.label
@@ -1315,6 +998,17 @@ def filter_irrelevant_hits(
             h.rerank_score = round(rel, 4)
         kept.append(h)
 
+    if not kept and partial:
+        partial.sort(key=lambda pair: -pair[0])  # stable on fused order for ties
+        for rel, h in partial[:min(rescue_limit, settings.rescue_max_hits)]:
+            h.extra["low_confidence"] = True
+            h.rerank_score = round(rel, 4)
+            kept.append(h)
+        dropped -= len(kept)
+    if strict and len(kept) > 1:
+        selected = _prefer_requested_edition(kept, pq.original)
+        dropped += len(kept) - len(selected)
+        kept = selected
     if kept:
         max_fused = max((h.fused_score for h in kept), default=0.0) or 1.0
         for h in kept:
@@ -1327,6 +1021,20 @@ def filter_irrelevant_hits(
                 h.final_score = round(min(1.0, 0.76 * rel_s + 0.24 * eff_fused), 4)
 
     return kept, dropped
+
+
+def apply_rerank_floor(hits: list[SearchHit]) -> list[SearchHit]:
+    """Keep passing scores, or a capped, labelled set of weak hits from the verified pool."""
+    s = get_settings()
+    kept = [h for h in hits if h.rerank_score is None or h.rerank_score >= s.rerank_floor]
+    if kept:
+        return kept
+    weak = [h for h in hits if h.rerank_score is not None and h.rerank_score >= s.rescue_rerank_floor]
+    weak.sort(key=lambda h: -(h.rerank_score or 0.0))
+    weak = weak[:s.rescue_max_hits]
+    for h in weak:
+        h.extra["low_confidence"] = True
+    return weak
 
 
 def normalize_url_safe(u: str) -> str:

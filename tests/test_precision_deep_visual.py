@@ -41,11 +41,11 @@ def test_smart_routing_avoids_irrelevant_providers():
     assert {"arxiv", "searxng", "neural"}.issubset(names_site)
     assert not ({"toutiao", "google_news", "wikipedia", "csdn", "seznam"} & names_site)
 
-    # Academic paper query in Chinese: must NOT trigger toutiao/google_news/csdn
+    # Academic routing supplements the general web. Language alone does not imply news.
     pq_paper = qu.heuristic("Attention Is All You Need 论文")
     names_paper = {p.name for p in reg.for_query(pq_paper)}
     assert {"arxiv", "semantic_scholar", "openalex", "searxng"}.issubset(names_paper)
-    assert "toutiao" not in names_paper
+    assert {"toutiao", "seznam"} <= names_paper
     assert "google_news" not in names_paper
     assert "csdn" not in names_paper
 
@@ -288,7 +288,9 @@ async def test_deep_search_executes_hop2_followup_and_citation_drilldown(monkeyp
     resp = await Orchestrator.get().search(SearchRequest(query="Python 3.13 free-threaded PEP 703", mode="deep", num_results=6))
     assert resp.search_type == "deep"
     urls = [r["url"] for r in resp.results]
-    assert "https://peps.python.org/pep-0703/" in urls
+    primary = next(r for r in resp.results if r["url"] == "https://peps.python.org/pep-0703/")
+    assert primary["highlight_source"] == "page"
+    assert any("deferred reference counting" in text for text in primary["highlights"])
     assert "https://discuss.python.org/t/pep-703-accepted" in urls
     stages = [s["stage"] for s in resp.deep_trace]
     assert stages == ["decompose", "hop1", "hop2", "finalize"]
@@ -507,7 +509,7 @@ def test_chinese_company_and_person_precision_gate_eliminates_all_real_noise():
 
 
 def test_exact_quoted_phrase_and_routing_and_bing_company_truncation():
-    from wideseek.providers.searxng import _filter_bing_decoys
+    from wideseek.providers.searxng import _filter_truncated_serp
 
     qu = QueryUnderstanding()
     # 1. Exact quoted phrase enforcement
@@ -520,13 +522,13 @@ def test_exact_quoted_phrase_and_routing_and_bing_company_truncation():
     assert [h.url for h in clean] == ["https://a.example/1"]
     assert dropped == 1
 
-    # 2. Chinese SME query must NOT route to Wikipedia; Pinyin SME must NOT route to Seznam
+    # 2. Romanized multiword names can be searched on the general Latin-script index.
     reset_settings()
     reg = Registry.get()
     pq_sme = qu.heuristic("贵阳优创办公商业管理有限公司")
     assert "wikipedia" not in {p.name for p in reg.for_query(pq_sme)}
     pq_pinyin = qu.heuristic("Guiyang Youchuang Office Commercial Management Co Ltd")
-    assert "seznam" not in {p.name for p in reg.for_query(pq_pinyin)}
+    assert "seznam" in {p.name for p in reg.for_query(pq_pinyin)}
 
     # 3. Bing truncating company name to city prefix ("贵阳") is completely rejected
     bing_city_decoys = [
@@ -534,5 +536,5 @@ def test_exact_quoted_phrase_and_routing_and_bing_company_truncation():
         _hit("https://www.guiyang.gov.cn/", "贵阳市人民政府", "贵阳政务网", source="searxng:bing"),
         _hit("https://zhuanlan.zhihu.com/p/661436384", "贵阳旅游攻略", "贵阳景点推荐", source="searxng:bing"),
     ]
-    assert _filter_bing_decoys("贵阳优创办公商业管理有限公司", bing_city_decoys) == []
+    assert _filter_truncated_serp("贵阳优创办公商业管理有限公司", bing_city_decoys) == []
 

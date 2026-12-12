@@ -38,6 +38,17 @@ python -m wideseek.cli serve
 
 ---
 
+### 指定公众号文章来源
+
+在 Playground 的 **Include domains** 填 `mp.weixin.qq.com`，或向 `/v1/search` 发送以下请求。
+
+```json
+{"query": "敦煌壁画", "includeDomains": ["mp.weixin.qq.com"], "type": "fast"}
+```
+
+该范围会并行查询现有索引及 SearXNG 的 `sogou wechat` 引擎，`site:mp.weixin.qq.com` 也可指定相同范围。引擎按查询显式调用，普通搜索没有这笔请求。`/providers` 展示已注册来源。搜狗上游使用公开搜索页面，实际收录随网络和上游状态变化。垂直结果保留上游提供的标题、摘要、日期及署名，跳转只接受能确认的公众号文章地址。指定来源搜索为空时，`manualSearchLinks` 提供浏览器查询入口，`results` 记录可引用的结果。
+
+
 ## 2. 第三方接入方式
 
 ### 2.1 签发与管理第三方 API Key
@@ -94,7 +105,7 @@ resp = client.chat.completions.create(
 
 ### 2.4 MCP (Model Context Protocol) 接入
 
-内置 6 个标准 MCP 工具：`wideseek_search`、`wideseek_drilldown`、`wideseek_contents`、`wideseek_find_similar`、`wideseek_answer`、`wideseek_categories`。
+内置 9 个标准 MCP 工具：`wideseek_search`、`wideseek_visual_search`、`wideseek_read_webpage`、`wideseek_search_images`、`wideseek_drilldown`、`wideseek_contents`、`wideseek_find_similar`、`wideseek_answer`、`wideseek_categories`。
 
 ```json
 {
@@ -110,3 +121,9 @@ resp = client.chat.completions.create(
   }
 }
 ```
+
+### 离线语言资源
+
+检索服务从随包提供的 CC-CEDICT 和中英文维基百科统计数据读取词义与分类特征。固定输入、修订号和重建命令见[构建说明](scripts/lexical_inputs/README.md)，语料署名见[数据许可](wideseek/linguistic_data/NOTICE.md)。
+
+搜索质量对照、冻结候选和人工盲评的使用方法见[搜索盲评](docs/search-evaluation.md)。

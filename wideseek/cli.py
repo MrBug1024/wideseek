@@ -21,6 +21,8 @@ app = typer.Typer(
 )
 log = logging.getLogger("wideseek.cli")
 searxng_app = typer.Typer(help="Manage the bundled SearXNG metasearch instance")
+blind_app = typer.Typer(help="Offline pooled search evaluation on supplied snapshots")
+app.add_typer(blind_app, name="blind")
 keys_app = typer.Typer(help="Create, list, and revoke third-party client API keys")
 app.add_typer(searxng_app, name="searxng")
 app.add_typer(keys_app, name="keys")
@@ -443,6 +445,37 @@ def answer(
 
 
 # --------------------------------------------------------------------------- eval & clean
+@blind_app.command("capture")
+def blind_capture(questions: Path, output: Path, top_k: int = typer.Option(10, min=1),
+                  searxng_url: str | None = typer.Option(None)) -> None:
+    """Send only the supplied questions to public search providers, using temporary storage."""
+    import subprocess
+    import sys
+
+    command = [sys.executable, "-m", "wideseek.eval.capture", str(questions), str(output), "--top-k", str(top_k)]
+    if searxng_url:
+        command.extend(["--searxng-url", searxng_url])
+    raise typer.Exit(subprocess.run(command, check=False).returncode)
+
+
+@blind_app.command("prepare")
+def blind_prepare(snapshot: Path, output: Path, top_k: int = typer.Option(10, min=1),
+                 rrf_k: int = typer.Option(60, min=1), seed: int | None = typer.Option(None)) -> None:
+    """Write a shuffled review sheet and a separate scoring key into a new directory."""
+    from .eval.blind import prepare
+
+    count = prepare(snapshot, output, top_k=top_k, rrf_k=rrf_k, seed=seed)
+    console.print(f"{count} items for review")
+
+
+@blind_app.command("score")
+def blind_score(directory: Path) -> None:
+    """Score completed human judgments on the shared pool."""
+    from .eval.blind import score
+
+    console.print_json(json.dumps(score(directory)))
+
+
 @app.command("eval")
 def eval_(
     mode: str = typer.Option("auto"),
@@ -460,7 +493,8 @@ def eval_(
     for col in ("query", "recall", "mrr", "ndcg", "latency"):
         t.add_column(col)
     for c in report["cases"]:
-        t.add_row(c["query"], f"{c['recall']:.2f}", f"{c['mrr']:.2f}", f"{c['ndcg']:.3f}", f"{c['latency_ms']}")
+        numbers = [f"{c[key]:.3f}" if c[key] is not None else "n/a" for key in ("recall", "mrr", "ndcg")]
+        t.add_row(c["query"], *numbers, str(c["latency_ms"]))
     console.print(t)
     (get_settings().data_dir / "eval_last.json").write_text(
         json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8"

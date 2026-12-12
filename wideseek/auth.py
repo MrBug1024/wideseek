@@ -311,11 +311,10 @@ class ApiKeyManager:
         if active_only:
             clauses.append("active = 1")
         if user_id is not None:
-            if include_unowned:
-                clauses.append("(user_id = ? OR user_id IS NULL)")
-            else:
-                clauses.append("user_id = ?")
+            clauses.append("user_id = ?")
             params.append(user_id)
+        elif not include_unowned:
+            clauses.append("user_id IS NOT NULL")
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         conn = self._connect()
         try:
@@ -330,7 +329,7 @@ class ApiKeyManager:
         rec = self._fetch(key_id)
         if not rec or not rec.get("active"):
             return None
-        if user_id is not None and rec.get("user_id") not in (user_id, None):
+        if user_id is not None and rec.get("user_id") != user_id:
             return None
         return _decrypt_raw_key(rec.get("encrypted_key"))
 
@@ -348,7 +347,7 @@ class ApiKeyManager:
         rec = self._fetch(key_id)
         if not rec or not rec.get("active"):
             return None
-        if user_id is not None and rec.get("user_id") not in (user_id, None):
+        if user_id is not None and rec.get("user_id") != user_id:
             return None
         if name is not None and name.strip():
             rec["name"] = name.strip()[:64]
@@ -390,7 +389,7 @@ class ApiKeyManager:
         rec = self._fetch(key_id)
         if not rec or not rec.get("active"):
             return None
-        if user_id is not None and rec.get("user_id") not in (user_id, None):
+        if user_id is not None and rec.get("user_id") != user_id:
             return None
         raw = "wsk_" + secrets.token_urlsafe(27)
         rec["prefix"] = f"{raw[:8]}...{raw[-4:]}"
@@ -420,7 +419,7 @@ class ApiKeyManager:
             else:
                 row = conn.execute(
                     "SELECT id FROM api_keys WHERE (id = ? OR prefix LIKE ? OR name = ?) "
-                    "AND (user_id = ? OR user_id IS NULL) LIMIT 1",
+                    "AND user_id = ? LIMIT 1",
                     (target, f"{target}%", target, user_id),
                 ).fetchone()
             if not row:
@@ -436,7 +435,7 @@ class ApiKeyManager:
         rec = self._fetch(key_id)
         if not rec:
             return False
-        if user_id is not None and rec.get("user_id") not in (user_id, None):
+        if user_id is not None and rec.get("user_id") != user_id:
             return False
         conn = self._connect()
         try:

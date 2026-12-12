@@ -8,26 +8,25 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+from urllib.parse import unquote, urlsplit
 
 from ..config import get_settings
-from ..extraction.chunker import split_sentences
+from ..extraction.passages import make_highlights as make_highlights
+from ..extraction.passages import match_tokens
 from ..http import get_client
 from ..keywords import tokenize_for_match
+from ..media import image_labels, image_overlap
 from ..models import ParsedQuery, SearchHit
-from .fusion import is_corp_directory_domain, wants_corp_registry
+from .quality import _anchor_matches_text, _translated_anchor, authority_profile, competing_titles
 
 log = logging.getLogger("wideseek.rerank")
 
-_TYPE_CUES = re.compile(
-    r"\b(paper|papers|arxiv|preprint|news|article|repository|repo|repos|recommend|recommended)\b"
-    r"|(论文|文献|新闻|资讯|推荐|一下|请问|谢谢|开源|代码库|最新消息|综述)",
-    re.IGNORECASE,
-)
-
-
 def content_query(q: str) -> str:
-    """Query with vertical/type cue words removed (improves lexical/LLM rerank and highlight matching)."""
-    return re.sub(r"\s+", " ", _TYPE_CUES.sub(" ", q)).strip(" ?？!！,，。") or q
+    """An auxiliary identifier phrase for mixed-script searches, kept in original order."""
+    spans = list(re.finditer(r"[A-Za-z][A-Za-z0-9_.+#-]*", q))
+    if spans and not q[spans[-1].end():].isascii():
+        return q[:spans[-1].end()].strip()
+    return q.strip()
 
 
 def _norm(s: str) -> str:
@@ -37,6 +36,8 @@ def _norm(s: str) -> str:
 def _rerank_text(h: SearchHit, query: str, max_chars: int = 420) -> str:
     """Compact representation: title + snippet + query-relevant passage."""
     parts = [h.title[:120]]
+    if h.author:
+        parts.append(f"By: {h.author[:120]}")
     if h.snippet:
         parts.append(h.snippet[:180])
     if h.text:
@@ -56,16 +57,25 @@ def lexical_score(query: str, h: SearchHit, pq: ParsedQuery | None = None) -> fl
     title_low = (h.title or "").lower()
     body_low = f"{h.snippet or ''} {(h.text or '')[:1200]}".lower()
     joined = f"{title_low} {body_low}"
-    title_cov = sum(1 for t in terms if t in title_low) / len(terms)
-    body_cov = sum(1 for t in terms if t in body_low) / len(terms)
-    score = 0.45 * title_cov + 0.35 * body_cov
+    def matched_terms(text: str) -> set[str]:
+        return {term for term in terms if term in text or ((gloss := _translated_anchor(term)) and gloss.search(text))}
+
+    in_title, in_body = matched_terms(title_low), matched_terms(body_low)
+    title_cov, body_cov = len(in_title) / len(terms), len(in_body) / len(terms)
+    # A literal project, publisher or identifier can be visible in a canonical
+    # address even when its snippet is in a different language. Ignore query strings.
+    parts = urlsplit(h.url)
+    address = f"{parts.hostname or ''} {unquote(parts.path)}".casefold()
+    address_terms = set(re.findall(r"[^\W_]+(?:\.[0-9]+)*", address))
+    combined_cov = len(in_title | in_body | address_terms.intersection(terms)) / len(terms)
+    score = 0.40 * title_cov + 0.16 * body_cov + 0.28 * combined_cov
 
     # Exact / normalized phrase match bonus
     nq, nt = _norm(query), _norm(h.title or "")
     if nq and len(nq) >= 3:
         if nq in nt:
             score += 0.22
-        elif nt and len(nt) >= 4 and nt in nq:
+        elif nt and len(nt) >= 4 and (nt in nq or nt == _norm(content_query(query))):
             score += 0.12
 
     # Ordered bigram bonus
@@ -76,24 +86,20 @@ def lexical_score(query: str, h: SearchHit, pq: ParsedQuery | None = None) -> fl
 
     # Core entity presence signal (strong penalty if target entity is completely absent)
     if pq and pq.core_entities:
-        ent_matched = sum(1 for e in pq.core_entities if e.lower() in joined)
+        norm_joined = _norm(joined)
+        ent_matched = sum(_anchor_matches_text(e, joined, norm_joined) or e.casefold() in address_terms for e in pq.core_entities)
         if ent_matched == len(pq.core_entities):
             score += 0.12
         elif ent_matched == 0:
             score *= 0.45
 
-    # Demote enterprise directory farms when user didn't ask for corporate registry info
-    if pq is not None and not wants_corp_registry(pq) and is_corp_directory_domain(h.url):
-        score *= 0.35
-
     # Reward hits with real images when searching for photos/images
     if pq is not None and (pq.category == "image" or "images" in (pq.verticals or [])):
-        if (h.media or {}).get("images"):
-            score += 0.12
+        terms_for_image = set(match_tokens(query))
+        score += max((image_overlap(image_labels(im, h.url), terms_for_image)
+                      for im in (h.media or {}).get("images", [])), default=0.0) * 0.20
 
     # Authority & originality calibration: official/primary origins outrank repost aggregators
-    from .quality import authority_profile
-
     prof = authority_profile(h, pq)
     h.extra.setdefault("authority_tier", prof.tier)
     h.extra.setdefault("authority_label", prof.label)
@@ -105,6 +111,15 @@ def lexical_score(query: str, h: SearchHit, pq: ParsedQuery | None = None) -> fl
     elif prof.tier == "aggregator":
         score *= 0.82
 
+    if pq and "relevance_cov" in h.extra and h.rerank_score is not None:
+        # Fuse independently verified query/identity coverage with lexical evidence.
+        score = (score + h.rerank_score) / 2
+
+    # Carry the precision gate's verified project identity into lexical reranking;
+    # scoring only translated prose a second time would discard that evidence.
+    lookup = h.extra.get("_lookup_precision")
+    if pq and isinstance(lookup, tuple) and lookup[0] == pq.original:
+        score = max(score, lookup[1])
     return float(min(1.0, max(0.0, score)))
 
 
@@ -156,7 +171,7 @@ async def rerank(
         return hits
     top_k = top_k or s.rerank_candidates
     head, tail = hits[:top_k], hits[top_k:]
-    clean_q = content_query(query)
+    clean_q = query.strip()
 
     if not s.reranker_enabled:
         for i, h in enumerate(hits):
@@ -174,6 +189,7 @@ async def rerank(
         else None
     )
     max_fused = max((h.fused_score for h in head), default=0.0) or 1.0
+    max_index_rrf = max((h.extra.get("_index_rrf", 0) for h in head), default=0)
     if api_scores is not None:
         for h, api_sc, lex_sc in zip(head, api_scores, lex_scores, strict=False):
             norm_api = api_sc if 0.0 <= api_sc <= 1.0 else float(1.0 / (1.0 + pow(2.718281828, -api_sc / 2.0)))
@@ -187,6 +203,24 @@ async def rerank(
             h.rerank_score = round(lex_sc, 4)
             h.final_score = round(min(1.0, 0.68 * lex_sc + 0.32 * fused_norm), 4)
         head.sort(key=lambda h: -h.final_score)
+
+        if max_index_rrf and len(head) > 1:
+            # Combine two rankings, not uncalibrated score scales. Tied index
+            # votes get identical ranks regardless of provider completion order.
+            votes = sorted((h.extra.get("_index_rrf", 0.0) for h in head), reverse=True)
+            if votes[0] != votes[-1]:
+                # Put both ranks on the local score distribution. Use the middle
+                # score of each tied index group, so a tie cannot manufacture support.
+                scores = [h.final_score for h in head]
+                index_scores = {}
+                for start, vote in enumerate(votes):
+                    if vote not in index_scores:
+                        end = start + votes.count(vote) - 1
+                        index_scores[vote] = (scores[start] + scores[end]) / 2
+                for hit in head:
+                    index_score = index_scores[hit.extra.get("_index_rrf", 0.0)]
+                    hit.final_score = round((hit.final_score + index_score) / 2, 4)
+                head.sort(key=lambda h: -h.final_score)
 
         # 3. Remote LLM graded relevance reranking (fast, cached & bypassed when few unambiguous verified hits)
         if llm and s.llm_configured and s.llm_rerank and len(head) >= 2:
@@ -203,6 +237,24 @@ async def rerank(
     for h in tail:
         h.final_score = min(1.0, h.fused_score * 0.5)
     combined = head + tail
+    # Literal multi-word names or designations in the question distinguish
+    # a requested work from pages that merely discuss its general subject.
+    phrases = [list(match_tokens(m[0])) for m in re.finditer(r"\b[A-Z][\w.-]*(?: [A-Z][\w.-]*)+", query)]
+    if phrases:
+        for hit in combined:
+            title_words = list(match_tokens(hit.title))
+            pairs = set(zip(title_words, title_words[1:], strict=False))
+            if any(set(phrase).issubset(title_words) and any(pair in pairs for pair in zip(phrase, phrase[1:], strict=False))
+                   for phrase in phrases):
+                hit.final_score = round(hit.final_score + 0.12 * (1 - hit.final_score), 4)
+        combined.sort(key=lambda h: -h.final_score)
+    conflicts = competing_titles(combined, query)
+    if conflicts:
+        boundary = min((h.final_score for h in combined if h.url not in conflicts), default=1.0)
+        for hit in combined:
+            if hit.url in conflicts:
+                hit.final_score = round(hit.final_score * boundary, 4)
+        combined.sort(key=lambda h: (h.url in conflicts, -h.final_score))
     for i, h in enumerate(combined):
         h.rank = i
     return combined
@@ -226,20 +278,21 @@ async def llm_rerank(query: str, hits: list[SearchHit], *, pq: ParsedQuery | Non
         if images:
             tags.append(f"img:{len(images)}")
         tag_str = f" [{' '.join(tags)}]" if tags else ""
+        byline = f" | by {h.author[:120]}" if h.author else ""
         snip = (h.snippet or (h.text or ""))[:105].replace("\n", " ")
-        lines.append(f"[{i}] {h.title[:78]}{tag_str} | {url_domain(h.url)} | {snip}")
+        lines.append(f"[{i}] {h.title[:78]}{tag_str} | {url_domain(h.url)}{byline} | {snip}")
     items = "\n".join(lines)
     ent_note = f"Entities: {', '.join(pq.core_entities)}\n" if (pq and pq.core_entities) else ""
     prompt = (
         "Grade each result 0-3 for an AI Agent search engine (best-to-worst). "
         "3=direct authoritative/official answer; 2=relevant & helpful; 1=tangential/shallow; "
-        "0=irrelevant noise, wrong entity, dictionary spam, or enterprise-credit directories (企查查/水滴信用/爱企查/启信宝) unless asking for corporate filings. "
+        "0=unrelated to the requested subject or unsupported by the result. "
         "Prefer official/primary sources over repost portals.\n"
         'Return compact JSON only: {"grades":[{"i":0,"s":3},...]}\n'
         f"Query: {query}\n{ent_note}{items}"
     )
-    sig = "|".join(f"{h.norm_url}:{(h.snippet or '')[:48]}" for h in hits)
-    ck = "llm_rr:v2:" + hashlib.md5(f"{query}||{sig}".encode()).hexdigest()
+    sig = "|".join(f"{h.norm_url}:{h.author}:{(h.snippet or '')[:48]}" for h in hits)
+    ck = "llm_rr:v3:" + hashlib.md5(f"{query}||{sig}".encode()).hexdigest()
     try:
         client = LLMClient.get()
         fast_m = getattr(client, "fast_model", None)
@@ -323,69 +376,9 @@ async def llm_rerank(query: str, hits: list[SearchHit], *, pq: ParsedQuery | Non
     return ranked
 
 
-# --------------------------------------------------------------------------- highlights
-_BOILERPLATE_SENT_RE = re.compile(
-    r"(设为首页|使用百度前必读|京ICP证|ICP备\d+号|All Rights Reserved|Copyright\s*©|点击查看|扫码关注|下载APP|打开APP)",
-    re.I,
-)
-_FACT_DENSITY_RE = re.compile(
-    r"(\d{4}\s*年|\d+(?:\.\d+)?%|\d+(?:\.\d+)?\s*(?:万|亿|倍|ms|GB|MB|TB|x|tokens)|"
-    r"法定代表人|创始人|副总经理|董事长|提出|架构|支持|实现|propose|introduce|benchmark|throughput|latency)",
-    re.I,
-)
-
-
-def make_highlights(text: str, query: str, max_chars: int = 300, max_items: int = 3) -> list[str]:
-    if not text:
-        return []
-    sents = split_sentences(text)
-    if not sents:
-        return [text[:max_chars]]
-    terms = tokenize_for_match(query)
-    if not terms:
-        return [sents[0][:max_chars]]
-    scored = []
-    for i, sent in enumerate(sents):
-        s_clean = sent.strip()
-        if len(s_clean) < 12 or _BOILERPLATE_SENT_RE.search(s_clean):
-            continue
-        low = s_clean.lower()
-        matched_cnt = sum(1 for t in terms if t in low)
-        if matched_cnt == 0:
-            continue
-        cov = matched_cnt / len(terms)
-        # Heavily reward deep buried passages where MULTIPLE query anchors co-occur with concrete facts
-        cooccur_bonus = 0.28 if (len(terms) >= 2 and matched_cnt >= min(len(terms), 2)) else 0.0
-        fact_bonus = 0.12 if _FACT_DENSITY_RE.search(s_clean) else 0.0
-        pos_bonus = 0.08 * (1 - min(i, 60) / 60.0)
-        length_ok = 0.10 if 35 <= len(s_clean) <= max_chars else 0.0
-        scored.append((cov + cooccur_bonus + fact_bonus + pos_bonus + length_ok, i, s_clean))
-    if not scored:
-        return [text[:max_chars]]
-    scored.sort(key=lambda x: (-x[0], x[1]))
-    picked = sorted(scored[:max_items], key=lambda x: x[1])
-    groups: list[list[tuple[int, str]]] = []
-    for _, i, sent in picked:
-        if groups and i == groups[-1][-1][0] + 1:
-            groups[-1].append((i, sent))
-        else:
-            groups.append([(i, sent)])
-    out, total = [], 0
-    for g in groups:
-        sent = " ".join(x[1].strip() for x in g)[:max_chars]
-        if total + len(sent) > max_chars * max_items:
-            break
-        out.append(sent)
-        total += len(sent)
-    return out or [text[:max_chars]]
-
-
-def with_highlights(query: str, hits: list[SearchHit], max_chars: int | None = None) -> None:
+def with_highlights(query: str, hits: list[SearchHit], max_chars: int | None = None, max_items: int = 3) -> None:
     s = get_settings()
-    mc = max_chars or s.highlight_max_chars
-    query = content_query(query)
+    mc = s.highlight_max_chars if max_chars is None else max_chars
     for h in hits:
-        if h.text:
-            h.highlights = make_highlights(h.text, query, mc)
-        elif h.snippet:
-            h.highlights = [h.snippet[:mc]]
+        excerpts = dict.fromkeys([h.snippet or "", *(h.extra.get("_provider_excerpts") or ())])
+        h.highlights = make_highlights(h.text or "\n".join(excerpts), query, mc, max_items)

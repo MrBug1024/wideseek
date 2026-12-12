@@ -108,6 +108,8 @@ class Settings(BaseSettings):
     searxng_enabled: bool = True
     searxng_url: str = "http://127.0.0.1:8888"
     searxng_timeout: float = 5.0
+    searxng_failure_threshold: int = Field(default=3, ge=1)
+    searxng_cooldown_seconds: float = Field(default=5.0, ge=0)
     searxng_categories: list[str] = Field(default_factory=lambda: ["general"])
     searxng_page_size: int = 40
 
@@ -115,6 +117,7 @@ class Settings(BaseSettings):
     providers: dict[str, bool] = Field(
         default_factory=lambda: {
             "searxng": True,
+            "sogou_wechat": True,
             "toutiao": True,
             "seznam": True,
             "so360_images": True,
@@ -143,6 +146,12 @@ class Settings(BaseSettings):
     semantic_scholar_api_key: str | None = None
     contact_email: str | None = None
     provider_timeout: float = 5.0
+    # Google News RSS only hands out opaque redirect wrappers; resolve them to the publisher URL so
+    # authority scoring, dedup and fetching work on the real page. Best-effort, bounded by the timeout.
+    news_resolve_redirects: bool = True
+    # Total resolution budget per RSS response, including queueing and network I/O.
+    news_resolve_timeout: float = Field(default=1.0, gt=0)
+    news_resolve_concurrency: int = Field(default=4, ge=1)
     vertical_results_per_provider: int = 8
 
     # ------------------------------------------------------------------ Qdrant vector/BM25 store
@@ -186,70 +195,25 @@ class Settings(BaseSettings):
     # ------------------------------------------------------------------ retrieval & fusion
     num_results_default: int = 10
     max_results: int = 50
+    # Freshness hint for a supplemental web query. Explicit dates constrain all results.
+    news_default_window_days: int = Field(default=31, ge=0, le=366)
     rrf_k: int = 60
-    source_weights: dict[str, float] = Field(
-        default_factory=lambda: {
-            # global & domestic free direct providers
-            "toutiao": 1.15,
-            "seznam": 1.10,
-            "so360_images": 1.15,
-            "wikimedia_images": 1.0,
-            "wikipedia": 1.05,
-            "google_news": 1.05,
-            "stackoverflow": 1.0,
-            "huggingface": 1.0,
-            "pubmed": 1.05,
-            "juejin": 0.98,
-            "github_issues": 0.96,
-            "packages": 0.98,
-            "crossref": 1.0,
-            "archive_org": 0.90,
-            "csdn": 0.85,
-            "v2ex": 0.80,
-            # web engines (SearXNG); "<engine>@en" lists inherit the base weight
-            "searxng:google": 1.30,
-            "searxng:duckduckgo": 1.22,
-            "searxng:brave.news": 1.15,
-            "searxng:naver": 0.85,
-            "searxng:sogou": 1.0,
-            "searxng:360search": 0.95,
-            "searxng:bing": 0.9,
-            "searxng:youtube": 0.95,
-            "searxng:brave.videos": 0.9,
-            "searxng:baidu": 0.9,
-            "searxng:quark": 0.85,
-            "searxng:mojeek": 0.85,
-            "searxng:wikipedia": 1.0,
-            "searxng:brave": 1.0,
-            # SearXNG vertical engines
-            "searxng:bing news": 0.9,
-            "searxng:arxiv": 1.0,
-            "searxng:semantic scholar": 0.9,
-            "searxng:openalex": 0.9,
-            "searxng:crossref": 0.7,
-            "searxng:pubmed": 0.9,
-            "searxng:github": 0.85,
-            "searxng:stackoverflow": 0.65,
-            "searxng:askubuntu": 0.5,
-            "searxng:superuser": 0.5,
-            "searxng:mdn": 0.5,
-            "searxng:pypi": 0.45,
-            "searxng:npm": 0.4,
-            "searxng:docker hub": 0.4,
-            "searxng:gentoo": 0.3,
-            "searxng:arch linux wiki": 0.4,
-            "searxng:hackernews": 0.7,
-            "searxng:bilibili": 0.6,
-            # direct providers
-            "arxiv": 1.0,
-            "github": 0.9,
-            "hackernews": 0.8,
-            "semantic_scholar": 1.0,
-            "openalex": 0.9,
-            "neural": 1.05,
-        }
-    )
+    # Optional deployment weights. Unrated sources contribute equally to RRF.
+    source_weights: dict[str, float] = Field(default_factory=dict)
     multi_source_boost: float = 0.014
+    # Documentation/code queries: additive fused-score nudges. Kept small (same order as the authority
+    # bonuses) so a clearly better textual match still wins; set both to 0 to disable.
+    tech_official_doc_bonus: float = Field(default=0.04, ge=0)
+    tech_repo_root_bonus: float = Field(default=0.05, ge=0)
+    # A query that names explicit year(s) (e.g. "2026 财年", "FY26") should not be answered by pages whose
+    # title/URL are only about *other* years. Multiplier applied to the fused score; 1.0 disables it.
+    year_mismatch_penalty: float = Field(default=0.7, ge=0, le=1)
+    # Empty-result guard: when the strict precision gate / rerank floor would return nothing, keep the
+    # best partial matches (flagged ``low_confidence``) instead. Coverage = share of query terms matched.
+    rescue_min_coverage: float = Field(default=0.5, gt=0, le=1)
+    rerank_floor: float = Field(default=0.22, ge=0, le=1)
+    rescue_rerank_floor: float = Field(default=0.08, gt=0, le=1)
+    rescue_max_hits: int = Field(default=3, ge=0)
 
     # ------------------------------------------------------------------ live crawl / enrichment
     livecrawl_default: str = "fallback"  # never | fallback | preferred

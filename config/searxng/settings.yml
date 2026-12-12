@@ -48,6 +48,8 @@ engines:
   - name: sogou
     disabled: false
     timeout: 2.5
+  - name: sogou wechat
+    disabled: true          # on demand via engines= only for an explicit publisher scope
   - name: google
     disabled: true          # raw scrape blocked in domestic network; override in settings.local.yml if overseas
   - name: brave

@@ -9,7 +9,7 @@ from wideseek.keywords import tokenize_for_match, web_query
 from wideseek.models import ParsedQuery, SearchHit
 from wideseek.providers.images import So360ImageProvider, _clean_image_query
 from wideseek.providers.registry import Registry
-from wideseek.providers.searxng import _filter_bing_decoys, _worth_en_variant
+from wideseek.providers.searxng import _filter_truncated_serp, _worth_en_variant
 from wideseek.providers.toutiao import _extract_toutiao_items
 from wideseek.retrieval.fusion import fuse
 from wideseek.retrieval.query_understanding import QueryUnderstanding
@@ -28,7 +28,7 @@ def test_bing_decoy_guard_rejects_dictionary_and_truncated_serps():
         _mk("https://zdic.net/hans/%E6%9D%A8", "杨 yáng - 汉典", source="searxng:bing", rank=1),
         _mk("https://www.hanyuguoxue.com/zidian/zi-26472", "杨（yáng）- 杨的意思与解释 | 汉语国学", source="searxng:bing", rank=2),
     ]
-    assert _filter_bing_decoys("杨大琼 LinkedIn", dict_hits) == []
+    assert _filter_truncated_serp("杨大琼 LinkedIn", dict_hits) == []
 
     # First-word truncation ('Python FastAPI 教程' -> Python.org only, ignoring FastAPI)
     trunc_hits = [
@@ -36,14 +36,14 @@ def test_bing_decoy_guard_rejects_dictionary_and_truncated_serps():
         _mk("https://www.python.org/downloads/", "Download Python", "Python releases", source="searxng:bing", rank=1),
         _mk("https://docs.python.org/", "Python 3.15 documentation", "Python docs", source="searxng:bing", rank=2),
     ]
-    assert _filter_bing_decoys("Python FastAPI 教程", trunc_hits) == []
+    assert _filter_truncated_serp("Python FastAPI 教程", trunc_hits) == []
 
     # Genuine multi-term match is preserved
     real_hits = [
         _mk("https://arxiv.org/abs/1706.03762", "Attention Is All You Need - arXiv", "Transformer architecture", source="searxng:bing", rank=0),
         _mk("https://proceedings.neurips.cc/paper/7181", "Attention is All you Need - NeurIPS", "Vaswani et al.", source="searxng:bing", rank=1),
     ]
-    assert len(_filter_bing_decoys("Attention Is All You Need", real_hits)) == 2
+    assert len(_filter_truncated_serp("Attention Is All You Need", real_hits)) == 2
 
 
 def test_worth_en_variant_blocks_bare_platform_word():
@@ -197,7 +197,8 @@ def test_registry_routes_free_global_and_domestic_providers():
 
     pq_zh = ParsedQuery(original="小米 SU7 Ultra 评测", search_query="小米 SU7 Ultra 评测")
     names_zh = {p.name for p in reg.for_query(pq_zh)}
-    assert {"searxng", "toutiao", "google_news", "neural"}.issubset(names_zh)
+    assert {"searxng", "toutiao", "seznam", "neural"}.issubset(names_zh)
+    assert "google_news" not in names_zh
 
     pq_img = ParsedQuery(original="SpaceX Starship photo", search_query="SpaceX Starship photo", category="image", verticals=["images"])
     names_img = {p.name for p in reg.for_query(pq_img)}

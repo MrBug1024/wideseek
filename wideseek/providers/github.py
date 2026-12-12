@@ -33,12 +33,20 @@ class GithubProvider(SearchProvider):
                 break
         if not q:
             return []
+        params = {"q": q, "per_page": min(limit, 15)}
+        if pq.want_repos or pq.category == "github":
+            # A single literal project identifier is a name lookup, not a popularity contest.
+            literal = content_terms(pq.original)
+            if literal and len(literal.split()) == 1:
+                params["q"] = f"{literal} in:name"
+        else:
+            params.update(sort="stars", order="desc")
         data = await fetch_json(
             "https://api.github.com/search/repositories",
-            params={"q": q, "sort": "stars", "order": "desc", "per_page": min(limit, 15)},
+            params=params,
             headers=self._headers,
             timeout=self.timeout,
-            cache_key=f"gh:{q}:{limit}",
+            cache_key=f"gh:v2:{params['q']}:{params.get('sort', 'best')}:{limit}",
             cache_ttl=3600,
         )
         if not data or not data.get("items"):

@@ -1,0 +1,364 @@
+{
+  "license": "CC-BY-SA-4.0",
+  "cedict_sha256": "322c3da09eb1ef04ea9037787746973da857c880f0b1d1170b8d71e042feab9d",
+  "articles_sha256": "19123779a8c73f3e1c18781541e0ee2bf8d4f9e9b27afa1b2e8bbe1f9af188af",
+  "wikipedia": [
+    {
+      "label": "audio",
+      "lang": "en",
+      "title": "Podcast",
+      "revid": 1390271476,
+      "url": "https://en.wikipedia.org/wiki/Special:PermanentLink/1390271476"
+    },
+    {
+      "label": "audio",
+      "lang": "zh",
+      "title": "播客",
+      "revid": 95692787,
+      "url": "https://zh.wikipedia.org/wiki/Special:PermanentLink/95692787"
+    },
+    {
+      "label": "blog",
+      "lang": "en",
+      "title": "Blog",
+      "revid": 1389344819,
+      "url": "https://en.wikipedia.org/wiki/Special:PermanentLink/1389344819"
+    },
+    {
+      "label": "blog",
+      "lang": "zh",
+      "title": "網誌",
+      "revid": 95997534,
+      "url": "https://zh.wikipedia.org/wiki/Special:PermanentLink/95997534"
+    },
+    {
+      "label": "company",
+      "lang": "en",
+      "title": "Company",
+      "revid": 1387224595,
+      "url": "https://en.wikipedia.org/wiki/Special:PermanentLink/1387224595"
+    },
+    {
+      "label": "company",
+      "lang": "zh",
+      "title": "公司",
+      "revid": 94084690,
+      "url": "https://zh.wikipedia.org/wiki/Special:PermanentLink/94084690"
+    },
+    {
+      "label": "dataset",
+      "lang": "en",
+      "title": "Data set",
+      "revid": 1390132616,
+      "url": "https://en.wikipedia.org/wiki/Special:PermanentLink/1390132616"
+    },
+    {
+      "label": "dataset",
+      "lang": "zh",
+      "title": "数据集",
+      "revid": 95187357,
+      "url": "https://zh.wikipedia.org/wiki/Special:PermanentLink/95187357"
+    },
+    {
+      "label": "documentation",
+      "lang": "en",
+      "title": "Software documentation",
+      "revid": 1387271166,
+      "url": "https://en.wikipedia.org/wiki/Special:PermanentLink/1387271166"
+    },
+    {
+      "label": "documentation",
+      "lang": "zh",
+      "title": "软件文档",
+      "revid": 92444323,
+      "url": "https://zh.wikipedia.org/wiki/Special:PermanentLink/92444323"
+    },
+    {
+      "label": "education",
+      "lang": "en",
+      "title": "Education",
+      "revid": 1388007360,
+      "url": "https://en.wikipedia.org/wiki/Special:PermanentLink/1388007360"
+    },
+    {
+      "label": "education",
+      "lang": "zh",
+      "title": "教育",
+      "revid": 95704906,
+      "url": "https://zh.wikipedia.org/wiki/Special:PermanentLink/95704906"
+    },
+    {
+      "label": "encyclopedia",
+      "lang": "en",
+      "title": "Encyclopedia",
+      "revid": 1390303434,
+      "url": "https://en.wikipedia.org/wiki/Special:PermanentLink/1390303434"
+    },
+    {
+      "label": "encyclopedia",
+      "lang": "zh",
+      "title": "百科全书",
+      "revid": 95872828,
+      "url": "https://zh.wikipedia.org/wiki/Special:PermanentLink/95872828"
+    },
+    {
+      "label": "event",
+      "lang": "en",
+      "title": "Convention (meeting)",
+      "revid": 1346820975,
+      "url": "https://en.wikipedia.org/wiki/Special:PermanentLink/1346820975"
+    },
+    {
+      "label": "finance",
+      "lang": "en",
+      "title": "Finance",
+      "revid": 1385759026,
+      "url": "https://en.wikipedia.org/wiki/Special:PermanentLink/1385759026"
+    },
+    {
+      "label": "finance",
+      "lang": "zh",
+      "title": "金融",
+      "revid": 95927173,
+      "url": "https://zh.wikipedia.org/wiki/Special:PermanentLink/95927173"
+    },
+    {
+      "label": "github",
+      "lang": "en",
+      "title": "Repository (version control)",
+      "revid": 1379365604,
+      "url": "https://en.wikipedia.org/wiki/Special:PermanentLink/1379365604"
+    },
+    {
+      "label": "github",
+      "lang": "zh",
+      "title": "儲存庫",
+      "revid": 90122235,
+      "url": "https://zh.wikipedia.org/wiki/Special:PermanentLink/90122235"
+    },
+    {
+      "label": "government",
+      "lang": "en",
+      "title": "Government",
+      "revid": 1384966395,
+      "url": "https://en.wikipedia.org/wiki/Special:PermanentLink/1384966395"
+    },
+    {
+      "label": "government",
+      "lang": "zh",
+      "title": "政府",
+      "revid": 93639592,
+      "url": "https://zh.wikipedia.org/wiki/Special:PermanentLink/93639592"
+    },
+    {
+      "label": "image",
+      "lang": "en",
+      "title": "Photography",
+      "revid": 1390257184,
+      "url": "https://en.wikipedia.org/wiki/Special:PermanentLink/1390257184"
+    },
+    {
+      "label": "image",
+      "lang": "zh",
+      "title": "摄影",
+      "revid": 95686422,
+      "url": "https://zh.wikipedia.org/wiki/Special:PermanentLink/95686422"
+    },
+    {
+      "label": "jobs",
+      "lang": "en",
+      "title": "Recruitment",
+      "revid": 1390736935,
+      "url": "https://en.wikipedia.org/wiki/Special:PermanentLink/1390736935"
+    },
+    {
+      "label": "jobs",
+      "lang": "zh",
+      "title": "招聘",
+      "revid": 95666431,
+      "url": "https://zh.wikipedia.org/wiki/Special:PermanentLink/95666431"
+    },
+    {
+      "label": "legal",
+      "lang": "en",
+      "title": "Law",
+      "revid": 1389754599,
+      "url": "https://en.wikipedia.org/wiki/Special:PermanentLink/1389754599"
+    },
+    {
+      "label": "legal",
+      "lang": "zh",
+      "title": "法律",
+      "revid": 95870373,
+      "url": "https://zh.wikipedia.org/wiki/Special:PermanentLink/95870373"
+    },
+    {
+      "label": "medical",
+      "lang": "en",
+      "title": "Medicine",
+      "revid": 1390649375,
+      "url": "https://en.wikipedia.org/wiki/Special:PermanentLink/1390649375"
+    },
+    {
+      "label": "medical",
+      "lang": "zh",
+      "title": "医学",
+      "revid": 93586295,
+      "url": "https://zh.wikipedia.org/wiki/Special:PermanentLink/93586295"
+    },
+    {
+      "label": "news",
+      "lang": "en",
+      "title": "News",
+      "revid": 1390616172,
+      "url": "https://en.wikipedia.org/wiki/Special:PermanentLink/1390616172"
+    },
+    {
+      "label": "news",
+      "lang": "zh",
+      "title": "新闻",
+      "revid": 95790570,
+      "url": "https://zh.wikipedia.org/wiki/Special:PermanentLink/95790570"
+    },
+    {
+      "label": "patent",
+      "lang": "en",
+      "title": "Patent",
+      "revid": 1390029645,
+      "url": "https://en.wikipedia.org/wiki/Special:PermanentLink/1390029645"
+    },
+    {
+      "label": "patent",
+      "lang": "zh",
+      "title": "专利",
+      "revid": 92450778,
+      "url": "https://zh.wikipedia.org/wiki/Special:PermanentLink/92450778"
+    },
+    {
+      "label": "pdf",
+      "lang": "en",
+      "title": "PDF",
+      "revid": 1389974333,
+      "url": "https://en.wikipedia.org/wiki/Special:PermanentLink/1389974333"
+    },
+    {
+      "label": "pdf",
+      "lang": "zh",
+      "title": "PDF",
+      "revid": 94703729,
+      "url": "https://zh.wikipedia.org/wiki/Special:PermanentLink/94703729"
+    },
+    {
+      "label": "people",
+      "lang": "en",
+      "title": "Biography",
+      "revid": 1377326147,
+      "url": "https://en.wikipedia.org/wiki/Special:PermanentLink/1377326147"
+    },
+    {
+      "label": "people",
+      "lang": "zh",
+      "title": "傳記",
+      "revid": 93378357,
+      "url": "https://zh.wikipedia.org/wiki/Special:PermanentLink/93378357"
+    },
+    {
+      "label": "product",
+      "lang": "en",
+      "title": "Product (business)",
+      "revid": 1388741162,
+      "url": "https://en.wikipedia.org/wiki/Special:PermanentLink/1388741162"
+    },
+    {
+      "label": "product",
+      "lang": "zh",
+      "title": "产品",
+      "revid": 93954244,
+      "url": "https://zh.wikipedia.org/wiki/Special:PermanentLink/93954244"
+    },
+    {
+      "label": "provider:huggingface",
+      "lang": "en",
+      "title": "Hugging Face",
+      "revid": 1390176134,
+      "url": "https://en.wikipedia.org/wiki/Special:PermanentLink/1390176134"
+    },
+    {
+      "label": "provider:huggingface",
+      "lang": "zh",
+      "title": "Hugging Face",
+      "revid": 95551044,
+      "url": "https://zh.wikipedia.org/wiki/Special:PermanentLink/95551044"
+    },
+    {
+      "label": "qa",
+      "lang": "en",
+      "title": "Question answering",
+      "revid": 1388557247,
+      "url": "https://en.wikipedia.org/wiki/Special:PermanentLink/1388557247"
+    },
+    {
+      "label": "qa",
+      "lang": "zh",
+      "title": "問答系統",
+      "revid": 94573978,
+      "url": "https://zh.wikipedia.org/wiki/Special:PermanentLink/94573978"
+    },
+    {
+      "label": "research paper",
+      "lang": "en",
+      "title": "Academic publishing",
+      "revid": 1390633857,
+      "url": "https://en.wikipedia.org/wiki/Special:PermanentLink/1390633857"
+    },
+    {
+      "label": "research paper",
+      "lang": "zh",
+      "title": "学术出版",
+      "revid": 93794005,
+      "url": "https://zh.wikipedia.org/wiki/Special:PermanentLink/93794005"
+    },
+    {
+      "label": "social",
+      "lang": "en",
+      "title": "Social media",
+      "revid": 1389983073,
+      "url": "https://en.wikipedia.org/wiki/Special:PermanentLink/1389983073"
+    },
+    {
+      "label": "social",
+      "lang": "zh",
+      "title": "社群媒體",
+      "revid": 95725695,
+      "url": "https://zh.wikipedia.org/wiki/Special:PermanentLink/95725695"
+    },
+    {
+      "label": "travel",
+      "lang": "en",
+      "title": "Travel",
+      "revid": 1378718729,
+      "url": "https://en.wikipedia.org/wiki/Special:PermanentLink/1378718729"
+    },
+    {
+      "label": "travel",
+      "lang": "zh",
+      "title": "旅行",
+      "revid": 93832275,
+      "url": "https://zh.wikipedia.org/wiki/Special:PermanentLink/93832275"
+    },
+    {
+      "label": "video",
+      "lang": "en",
+      "title": "Video",
+      "revid": 1385201841,
+      "url": "https://en.wikipedia.org/wiki/Special:PermanentLink/1385201841"
+    },
+    {
+      "label": "video",
+      "lang": "zh",
+      "title": "视频",
+      "revid": 93668046,
+      "url": "https://zh.wikipedia.org/wiki/Special:PermanentLink/93668046"
+    }
+  ]
+}

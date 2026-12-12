@@ -5,7 +5,8 @@ const $ = (id) => document.getElementById(id);
 const esc = (s) =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
-const STORAGE_SESSIONS = "wideseek_sessions_v3";
+const STORAGE_SESSIONS = "wideseek_sessions_v4";
+const AUTH_CHANGE = "wideseek_auth_change";
 const STORAGE_THEME = "wideseek_theme_v2";
 
 const ROUTE_META = {
@@ -235,12 +236,13 @@ window._checkThumbLoaded = (imgEl) => {
 /* ------------------------------------------------------------------ Authentication & Routing */
 async function fetchAuthState() {
   try {
-    const r = await fetch("/auth/me");
+    const r = await fetch("/auth/me", { cache: "no-store" });
     if (r.ok) {
       const j = await r.json();
       state.authenticated = Boolean(j.authenticated);
       state.ssoConfigured = Boolean(j.sso_configured);
       state.user = j.user || null;
+      publishAuthOwner(state.user?.id || "");
       state.defaultKey = j.default_key || null;
       if (j.default_key?.key) {
         state.revealedKeys[j.default_key.id] = j.default_key.key;
@@ -291,6 +293,27 @@ function resolveInitialPath() {
   if (hash === "search") return "/playground/search";
   if (hash === "visual") return "/playground/visual";
   return location.pathname || "/";
+}
+
+// Both playgrounds use the same catalog as REST, MCP and the CLI. A failed
+// request leaves Auto usable and can be retried on the next visit.
+let categoryOptionsRequest;
+function loadCategoryOptions() {
+  if (categoryOptionsRequest) return categoryOptionsRequest;
+  const selects = [$("pgCategory"), $("ansCategory")];
+  categoryOptionsRequest = fetch("/categories").then(async (response) => {
+    if (!response.ok) throw new Error(response.statusText);
+    const { categories } = await response.json();
+    for (const select of selects) {
+      const selected = select.value;
+      select.replaceChildren(new Option("Auto", ""), ...categories.map(({ id, label }) => new Option(`${id} · ${label}`, id)));
+      select.value = selected;
+    }
+  }).catch(() => {
+    for (const select of selects) select.options[0].text = "Auto (category list unavailable)";
+    categoryOptionsRequest = undefined;
+  });
+  return categoryOptionsRequest;
 }
 
 async function navigateTo(rawPath, { push = true } = {}) {
@@ -363,6 +386,8 @@ async function navigateTo(rawPath, { push = true } = {}) {
   $("topbarTitle").textContent = meta.title;
   $("topbarSub").textContent = meta.sub;
   $("copyForAiBtn").classList.toggle("hidden", !meta.pg);
+
+  if (path === "/playground/search" || path === "/playground/answer") loadCategoryOptions();
 
   // Trigger route-specific data loaders
   if (path === "/home") loadHomeOverview();
@@ -1198,7 +1223,7 @@ function renderAssetBoxHtml(media, citations) {
     ? `<div class="img-row">${imgs
         .slice(0, 8)
         .map((im) => {
-          const cap = im.alt || im.source_title || "";
+          const cap = im.caption || im.alt || im.source_title || "";
           return `<button type="button" class="img-thumb-btn" title="${esc(cap)}" onclick="openLightbox(${esc(JSON.stringify(im.url))}, ${esc(JSON.stringify(cap))}, ${esc(JSON.stringify(im.source_url || ""))})">
             <img class="img-thumb" src="${esc(im.thumb || im.url)}" referrerpolicy="no-referrer" onload="window._checkThumbLoaded(this)" onerror="window._cleanBrokenThumb(this)" />
           </button>`;
@@ -1270,7 +1295,28 @@ window._copyMdCode = (btn) => {
   if (codeEl) copyText(codeEl.textContent, btn);
 };
 
-function renderMarkdown(md, sources = [], turnDomPrefix = "") {
+function publicImageUrl(raw) {
+  if (!/^https?:\/\//i.test(raw) || /[\s<>"`\\]/.test(raw)) return null;
+  try {
+    const url = new URL(raw);
+    const host = url.hostname.toLowerCase().replace(/\.$/, "");
+    // Answer text is remote content. Only public web hosts may be embedded.
+    if (url.username || url.password || url.port || !host.includes(".") || /(?:^|\.)(localhost|local|internal)$/.test(host)
+        || /^\d+\.\d+\.\d+\.\d+$/.test(host) || host.startsWith("[")) return null;
+    return url;
+  } catch { return null; }
+}
+
+function answerImageHtml(raw, label, explicitImage, knownImages) {
+  const url = publicImageUrl(raw);
+  if (!url) return "";
+  const asset = knownImages.get(url.href);
+  if (!explicitImage && !asset && !/\.(?:avif|bmp|gif|jpe?g|png|svg|webp)$/i.test(url.pathname)) return "";
+  const caption = asset?.caption || asset?.alt || (label && label !== raw ? label : "");
+  return `<span class="answer-image"><a href="${esc(url.href)}" target="_blank" rel="noopener noreferrer" aria-label="${esc(caption || "Open original image")}"><img src="${esc(url.href)}" alt="${esc(caption || "Image preview")}" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.hidden=true;this.nextElementSibling.hidden=false"><span hidden>Open original image ↗</span></a></span>`;
+}
+
+function renderMarkdown(md, sources = [], turnDomPrefix = "", agentMedia = null, citedIds = null) {
   if (!md) return "";
   if (turnDomPrefix && sources?.length) state.turnSourcesMap[turnDomPrefix] = sources;
   const codeBlocks = [];
@@ -1282,23 +1328,50 @@ function renderMarkdown(md, sources = [], turnDomPrefix = "") {
     return `\x00CODE${idx}\x00`;
   });
 
-  const inlineFmt = (s) => {
-    let h = esc(s);
-    h = h.replace(/`([^`]+)`/g, "<code>$1</code>");
-    h = h.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
-    h = h.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+  const knownImages = new Map();
+  if (agentMedia) {
+    for (const im of [...(agentMedia.images || []), ...(sources || []).flatMap(r => r.media?.images || [])]) {
+      const url = publicImageUrl(im.url);
+      if (url) knownImages.set(url.href, im);
+    }
+  }
+  const formatText = (s) => {
+    let h = esc(s).replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
     if (sources && sources.length) {
-      h = h.replace(/\[(\d{1,2})\]/g, (m, nStr) => {
+      h = h.replace(/\[(\d{1,5})\]/g, (m, nStr) => {
         const n = Number(nStr);
-        if (n >= 1 && n <= sources.length) {
-          const targetId = `${turnDomPrefix}-src-${n - 1}`;
-          const safeUrl = esc(sources[n - 1]?.url || "");
-          return `<span class="cite" onmouseenter="showCitePopover(event,'${esc(turnDomPrefix)}',${n - 1})" onmouseleave="hideCitePopover()" onclick="focusSourceCard('${targetId}','${safeUrl}')">${n}</span>`;
+        const idx = sources.findIndex((src, i) => (src.source_id || i + 1) === n);
+        if (idx !== -1) {
+          citedIds?.add(n);
+          const targetId = `${turnDomPrefix}-src-${n}`;
+          return `<button type="button" class="cite" onmouseenter="showCitePopover(event,'${esc(turnDomPrefix)}',${n})" onmouseleave="hideCitePopover()" onclick="focusSourceCard('${targetId}', ${esc(JSON.stringify(sources[idx].url || ""))})">${n}</button>`;
         }
         return m;
       });
     }
     return h;
+  };
+
+  const inlineFmt = (line) => {
+    // Tokenize the original Markdown once. Never rewrite inside a generated tag
+    // or a fenced code example. Historical answers often wrap a bare URL in `...`.
+    const tokens = /`([^`]+)`|(!?)\[([^\]\n]*)\]\((https?:\/\/[^\s<>"`)]+)\)|<?(https?:\/\/[^\s<>"`\]\[|]+)>?/gi;
+    let out = "", offset = 0;
+    for (const token of line.matchAll(tokens)) {
+      const [original, code, bang, label, destination, bare] = token;
+      out += formatText(line.slice(offset, token.index));
+      offset = token.index + original.length;
+      if (code !== undefined) {
+        out += (agentMedia && answerImageHtml(code.trim(), "", false, knownImages)) || `<code>${esc(code)}</code>`;
+        continue;
+      }
+      const raw = destination || bare.replace(/[.,;:!?，。；：！？）)]+$/u, "");
+      const tail = destination ? "" : bare.slice(raw.length);
+      const image = agentMedia && answerImageHtml(raw, label, bang === "!", knownImages);
+      const link = `<a href="${esc(raw)}" target="_blank" rel="noopener noreferrer">${esc(label || raw)}</a>`;
+      out += (image || link) + esc(tail);
+    }
+    return out + formatText(line.slice(offset));
   };
 
   const lines = text.split("\n");
@@ -1482,6 +1555,7 @@ function renderSearchResponse(data, showFull) {
   $("pgJsonCode").textContent = JSON.stringify(data, null, 2);
   if (!results.length) {
     $("pgOutVisual").innerHTML = `<div class="empty-stage"><h3>No matching high-signal sources</h3><p>Try switching Search Type to <b>Deep</b> or broadening domain filters.</p></div>`;
+    $("pgOutVisual").firstElementChild.insertAdjacentHTML("beforeend", manualSearchLinksHtml(data.manualSearchLinks));
     return;
   }
   $("pgOutVisual").innerHTML = results.map((r, i) => renderResultCardHtml(r, i, showFull)).join("");
@@ -1706,8 +1780,12 @@ async function runAnswerPlayground() {
 
 /* ------------------------------------------------------------------ 10. Agent Research & Visual Search */
 function loadSessions() {
+  state.turnSourcesMap = {};
   try {
-    state.sessions = JSON.parse(localStorage.getItem(STORAGE_SESSIONS) || "[]");
+    const owner = state.user?.id;
+    const saved = owner && state.authenticated ? localStorage.getItem(`${STORAGE_SESSIONS}:${owner}`) : null;
+    const parsed = JSON.parse(saved || "[]");
+    state.sessions = Array.isArray(parsed) ? parsed : [];
   } catch {
     state.sessions = [];
   }
@@ -1718,6 +1796,8 @@ function loadSessions() {
 }
 
 function saveSessions() {
+  const owner = state.user?.id;
+  if (!owner || !state.authenticated) return;
   try {
     const lite = state.sessions.slice(0, 24).map((s) => ({
       ...s,
@@ -1726,7 +1806,7 @@ function saveSessions() {
         userImages: (t.userImages || []).filter((u) => !u.startsWith("data:") || u.length < 180000),
       })),
     }));
-    localStorage.setItem(STORAGE_SESSIONS, JSON.stringify(lite));
+    localStorage.setItem(`${STORAGE_SESSIONS}:${owner}`, JSON.stringify(lite));
   } catch {}
 }
 
@@ -1768,34 +1848,53 @@ function renderSessionList() {
   box.querySelectorAll(".session-item").forEach((el) => {
     el.addEventListener("click", () => {
       state.activeSessionId = el.dataset.id;
+      if (window.matchMedia("(max-width: 760px)").matches) $("agentHistoryRail").classList.add("collapsed");
       renderSessionList();
       renderActiveSession();
     });
   });
 }
 
-function renderSourcesGridHtml(sources, turnPrefix) {
-  if (!sources || !sources.length) return "";
-  state.turnSourcesMap[turnPrefix] = sources;
+function renderSourcesGridHtml(sources, turnPrefix, label = "Sources") {
+  state.turnSourcesMap[turnPrefix] = sources || [];
+  if (!sources?.length) return "";
   return `<div class="sources-section">
-    <div class="sources-head"><span>Grounded Sources (${sources.length})</span><span class="muted">Hover [n] citations to preview</span></div>
-    <div class="sources-grid">${sources
-      .slice(0, 8)
-      .map((r, idx) => {
-        const dom = domainOf(r.url);
-        return `<div class="src-card" id="${turnPrefix}-src-${idx}">
-          <div>
-            <div class="src-top"><span class="src-num">${idx + 1}</span>${domainAvatarHtml(dom)}<span class="src-dom">${esc(dom)}</span></div>
-            <a class="src-title" href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.title || r.url)}</a>
-          </div>
-          <div class="src-foot">
-            <span>${authorityBadgeHtml(r)}</span>
-            <button type="button" class="drill-link" onclick="openDrilldown(${esc(JSON.stringify(r.url))})">Inspect</button>
-          </div>
-        </div>`;
-      })
-      .join("")}</div>
-  </div>`;
+    <div class="sources-head">${label} (${sources.length})</div>
+    <div class="sources-grid">${sources.map((r, idx) => {
+      const dom = domainOf(r.url);
+      const n = Number.isSafeInteger(r.source_id) ? r.source_id : idx + 1;
+      return `<div class="src-card" id="${turnPrefix}-src-${n}">
+        <div class="src-top"><span class="src-num">${esc(n)}</span>${domainAvatarHtml(dom)}<span class="src-dom">${esc(dom)}</span></div>
+        <a class="src-title" href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">${esc(r.title || r.url)}</a>
+        <div class="src-foot">${authorityBadgeHtml(r)}<button type="button" class="drill-link" onclick="openDrilldown(${esc(JSON.stringify(r.url))})">Inspect</button></div>
+      </div>`;
+    }).join("")}</div></div>`;
+}
+
+// Older saved runs contain one ordered pool. Count only references that the
+// Markdown renderer actually links, preserving the original citation numbers.
+function renderAgentAnswer(turn, prefix) {
+  const rows = (turn.sources || []).map((row, i) => Number.isSafeInteger(row.source_id) ? row : {...row, source_id: i + 1});
+  const citedIds = new Set();
+  const md = renderMarkdown(turn.answer, rows, prefix, turn.media || {}, citedIds);
+  const cited = rows.filter(row => citedIds.has(row.source_id));
+  const consulted = [...(turn.otherSources || []), ...rows.filter(row => !citedIds.has(row.source_id))];
+  return {md, sources: renderSourcesGridHtml(cited, prefix, "Cited sources") + renderConsultedSources(consulted), count: cited.length};
+}
+
+function renderConsultedSources(rows) {
+  if (!rows?.length) return "";
+  return `<details class="consulted-sources"><summary>Other pages consulted (${rows.length})</summary><ul>${rows
+    .filter(r => /^https?:\/\//i.test(r.url)).map(r => `<li><a href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">${esc(r.title || domainOf(r.url))}</a></li>`).join("")}</ul></details>`;
+}
+
+function renderAgentAssets(media, citations) {
+  const pictures = (media?.images || []).filter(im => im.evidence_origin === "page" && im.evidence_text && publicImageUrl(im.url) && publicImageUrl(im.source_url));
+  const gallery = pictures.length ? `<div class="answer-pictures">${pictures.map(im => `<figure>
+    <a href="${esc(im.url)}" target="_blank" rel="noopener noreferrer"><img loading="lazy" referrerpolicy="no-referrer" src="${esc(im.url)}" alt="${esc(im.evidence_text)}" onerror="this.hidden=true;this.nextElementSibling.hidden=false"><span hidden>Open original image ↗</span></a>
+    <figcaption>${esc(im.evidence_text)}<a href="${esc(im.source_url)}" target="_blank" rel="noopener noreferrer">[${esc(im.source_index)}] ${esc(im.source_title || domainOf(im.source_url))} ↗</a></figcaption>
+  </figure>`).join("")}</div>` : "";
+  return gallery + renderAssetBoxHtml({ ...media, images: [] }, citations);
 }
 
 function renderForensicCardHtml(analysis, showHandoff = false) {
@@ -1829,6 +1928,12 @@ function formatToolArg(name, args = {}) {
   return args.query ? `"${args.query}"` : JSON.stringify(args);
 }
 
+function manualSearchLinksHtml(links = []) {
+  return links.filter(link => /^https?:\/\//i.test(link.url)).map(link =>
+    `<a href="${esc(link.url)}" target="_blank" rel="noopener noreferrer">Search ${esc(link.label)} in browser ↗</a>`
+  ).join(" ");
+}
+
 function renderTimelineHtml(steps = []) {
   return steps
     .map((st) => {
@@ -1840,7 +1945,7 @@ function renderTimelineHtml(steps = []) {
         <span class="trace-dot"></span>
         <span class="trace-tool">${esc(meta.label)}</span>
         <span class="trace-arg">${esc(formatToolArg(st.name, st.args))}</span>
-        ${right}
+        ${right}${manualSearchLinksHtml(st.manualSearchLinks)}
       </div>`;
     })
     .join("");
@@ -1859,6 +1964,7 @@ function renderActiveSession() {
   stream.innerHTML = sess.turns
     .map((t, idx) => {
       const pfx = `t${idx}`;
+      const answer = renderAgentAnswer(t, pfx);
       const imgsHtml = (t.userImages || []).length
         ? `<div class="turn-user-imgs">${t.userImages.map((im) => `<img class="turn-user-img" src="${esc(im)}" onclick="openLightbox(${esc(JSON.stringify(im))}, 'Uploaded image')" />`).join("")}</div>`
         : "";
@@ -1867,9 +1973,9 @@ function renderActiveSession() {
         ${imgsHtml}
         ${(t.steps || []).length ? `<details class="research-trace"><summary><span>${esc(t.traceSummary || "Completed")}</span><span class="trace-chev">›</span></summary><div class="trace-list">${renderTimelineHtml(t.steps)}</div></details>` : ""}
         ${t.visualAnalysis ? renderForensicCardHtml(t.visualAnalysis, false) : ""}
-        ${renderSourcesGridHtml(t.sources, pfx)}
-        <div class="md-body">${renderMarkdown(t.answer, t.sources, pfx)}</div>
-        ${renderAssetBoxHtml(t.media, t.citations)}
+        <div class="md-body">${answer.md}</div>
+        ${renderAgentAssets(t.media, t.citations)}
+        ${answer.sources}
       </article>`;
     })
     .join("");
@@ -1944,7 +2050,7 @@ async function runAgentTurn(ev) {
   const messages = [];
   for (const prev of sess.turns.slice(-6)) {
     messages.push({ role: "user", content: prev.user });
-    messages.push({ role: "assistant", content: prev.answer, sources: (prev.sources || []).slice(0, 8) });
+    messages.push({ role: "assistant", content: prev.answer, sources: (prev.sources || []).slice(0, 8).map(({title, url}) => ({title, url})) });
   }
   messages.push({ role: "user", content: displayQ, ...(attached.length ? { images: attached } : {}) });
 
@@ -1968,9 +2074,9 @@ async function runAgentTurn(ev) {
         <div class="trace-list" id="${pfx}-tl"></div>
       </details>
       <div id="${pfx}-visual"></div>
-      <div id="${pfx}-sources"></div>
       <div class="md-body" id="${pfx}-md"></div>
       <div id="${pfx}-assets"></div>
+      <div id="${pfx}-sources"></div>
     </article>`
   );
   const sc = $("chatScroll");
@@ -2010,7 +2116,7 @@ async function runAgentTurn(ev) {
     }
   } catch (e) {
     turnObj.answer += e.name === "AbortError" ? "\n\n*(Stopped)*" : `\n\nError: ${e.message}`;
-    $(`${pfx}-md`).innerHTML = renderMarkdown(turnObj.answer, turnObj.sources, pfx);
+    $(`${pfx}-md`).innerHTML = renderMarkdown(turnObj.answer, turnObj.sources, pfx, turnObj.media || {});
   } finally {
     state.abortCtrl = null;
     $("sendBtn").disabled = false;
@@ -2041,25 +2147,33 @@ function handleAgentEvent(ev, turnObj, pfx) {
     const st = turnObj.steps.find((s) => s.id === ev.id);
     if (st) {
       st.done = true; st.summary = ev.summary; st.ms = ev.ms;
+      st.manualSearchLinks = ev.manual_search_links || [];
       const row = document.getElementById(st.domId);
       if (row) {
         row.classList.add("done");
         row.querySelector(".spin")?.remove();
         row.insertAdjacentHTML("beforeend", `<span class="trace-meta">${esc(ev.summary || "done")} · ${((ev.ms || 0) / 1000).toFixed(1)}s</span>`);
+        row.insertAdjacentHTML("beforeend", manualSearchLinksHtml(st.manualSearchLinks));
       }
     }
   } else if (ev.type === "sources") {
     turnObj.sources = ev.results || [];
+    turnObj.otherSources = ev.other_results || [];
     turnObj.media = ev.media || {};
     turnObj.citations = ev.citations || [];
-    $(`${pfx}-sources`).innerHTML = renderSourcesGridHtml(turnObj.sources, pfx);
-    $(`${pfx}-assets`).innerHTML = renderAssetBoxHtml(turnObj.media, turnObj.citations);
+    $(`${pfx}-sources`).innerHTML = renderSourcesGridHtml(turnObj.sources, pfx) + renderConsultedSources(turnObj.otherSources);
+    $(`${pfx}-assets`).innerHTML = renderAgentAssets(turnObj.media, turnObj.citations);
+    $(`${pfx}-md`).innerHTML = renderMarkdown(turnObj.answer, turnObj.sources, pfx, turnObj.media || {});
   } else if (ev.type === "token") {
     turnObj.answer += ev.text || "";
+    // Wait for a whole answer before requesting any remote image URL.
     $(`${pfx}-md`).innerHTML = renderMarkdown(turnObj.answer, turnObj.sources, pfx);
     sc.scrollTop = sc.scrollHeight;
   } else if (ev.type === "done") {
-    turnObj.traceSummary = `${turnObj.steps.length} tool steps · ${turnObj.sources.length} sources · ${((ev.latency_ms || 0) / 1000).toFixed(1)}s`;
+    const answer = renderAgentAnswer(turnObj, pfx);
+    $(`${pfx}-sources`).innerHTML = answer.sources;
+    $(`${pfx}-md`).innerHTML = answer.md;
+    turnObj.traceSummary = `${turnObj.steps.length} tool calls · ${answer.count} cited · ${((ev.latency_ms || 0) / 1000).toFixed(1)}s`;
     sumEl.innerHTML = `<span>✓ ${esc(turnObj.traceSummary)}</span><span class="trace-chev">›</span>`;
   }
 }
@@ -2128,13 +2242,13 @@ window.openLightbox = (imgUrl, caption = "", sourceUrl = "") => {
   $("lightbox").classList.remove("hidden");
 };
 
-window.showCitePopover = (ev, turnPrefix, idx) => {
-  const src = (state.turnSourcesMap[turnPrefix] || [])[idx];
+window.showCitePopover = (ev, turnPrefix, n) => {
+  const src = (state.turnSourcesMap[turnPrefix] || []).find((row, i) => (row.source_id || i + 1) === n);
   if (!src) return;
   const pop = $("citePopover");
   const dom = domainOf(src.url);
   const snip = (src.highlights && src.highlights[0]) || src.snippet || "";
-  pop.innerHTML = `<div class="cp-dom"><span class="src-num">${idx + 1}</span><span>${esc(dom)}</span></div><div class="cp-title">${esc(src.title || src.url)}</div>${snip ? `<div class="cp-snip">${esc(snip)}</div>` : ""}`;
+  pop.innerHTML = `<div class="cp-dom"><span class="src-num">${esc(n)}</span><span>${esc(dom)}</span></div><div class="cp-title">${esc(src.title || src.url)}</div>${snip ? `<div class="cp-snip">${esc(snip)}</div>` : ""}`;
   pop.classList.remove("hidden");
   const rect = ev.target.getBoundingClientRect();
   pop.style.left = `${Math.min(window.innerWidth - 326, Math.max(12, rect.left - 80))}px`;
@@ -2266,12 +2380,17 @@ document.addEventListener("DOMContentLoaded", async () => {
   initTheme();
   window.WideSeekPublic?.init();
   window.WideSeekDocs?.init();
-  loadSessions();
   initEngineMetadata();
 
+  window.addEventListener("storage", (event) => {
+    if (event.key === AUTH_CHANGE && event.newValue !== (state.user?.id || "")) location.reload();
+  });
   await fetchAuthState();
+  loadSessions();
   await navigateTo(resolveInitialPath(), { push: false });
-
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted) location.reload();
+  });
   window.addEventListener("popstate", () => navigateTo(location.pathname + location.search, { push: false }));
 
   // Intercept `[data-spa-nav]` links globally
@@ -2292,17 +2411,25 @@ document.addEventListener("DOMContentLoaded", async () => {
   });
 
   // Sidebar items & Collapse
+  const compact = window.matchMedia("(max-width: 760px)");
+  const setSidebarCollapsed = (closed) => {
+    $("exaSidebar").classList.toggle("collapsed", closed);
+    $("expandSbBtn").classList.toggle("hidden", !closed);
+  };
+  const setCompactLayout = () => {
+    setSidebarCollapsed(compact.matches);
+    $("agentHistoryRail").classList.toggle("collapsed", compact.matches);
+  };
+  setCompactLayout();
+  compact.addEventListener("change", setCompactLayout);
   document.querySelectorAll(".sb-item[data-route]").forEach((btn) => {
-    btn.addEventListener("click", () => navigateTo(btn.dataset.route));
+    btn.addEventListener("click", () => {
+      if (compact.matches) setSidebarCollapsed(true);
+      navigateTo(btn.dataset.route);
+    });
   });
-  $("collapseSbBtn").addEventListener("click", () => {
-    $("exaSidebar").classList.add("collapsed");
-    $("expandSbBtn").classList.remove("hidden");
-  });
-  $("expandSbBtn").addEventListener("click", () => {
-    $("exaSidebar").classList.remove("collapsed");
-    $("expandSbBtn").classList.add("hidden");
-  });
+  $("collapseSbBtn").addEventListener("click", () => setSidebarCollapsed(true));
+  $("expandSbBtn").addEventListener("click", () => setSidebarCollapsed(false));
   $("sbTeamBtn").addEventListener("click", () => navigateTo("/team-settings"));
   $("sbOpenMcpBtn").addEventListener("click", openMcpModal);
   $("sbFindBtn").addEventListener("click", openCommandPalette);
@@ -2325,17 +2452,11 @@ document.addEventListener("DOMContentLoaded", async () => {
     $("sbUserMenu").classList.add("hidden");
     try {
       const r = await fetch("/auth/logout", { method: "POST" });
+      if (!r.ok) return;
       const j = await r.json().catch(() => ({}));
-      state.authenticated = false;
-      state.user = null;
-      state.revealedKeys = {};
-      if (j.logout_url && j.logout_url !== "/") {
-        location.href = j.logout_url;
-        return;
-      }
+      publishAuthOwner("");
+      location.replace(j.logout_url || "/");
     } catch {}
-    syncUserChrome();
-    navigateTo("/");
   });
 
   // Topbar actions
@@ -2697,12 +2818,20 @@ document.addEventListener("DOMContentLoaded", async () => {
   });
 });
 
+// SSO callbacks arrive by full-page navigation. Publish the owner confirmed by /auth/me
+// so already-open tabs reload their own histories and clear in-memory results and keys.
+function publishAuthOwner(owner) {
+  try {
+    if (localStorage.getItem(AUTH_CHANGE) !== owner) localStorage.setItem(AUTH_CHANGE, owner);
+  } catch {}
+}
+
 window.WideSeekApp = {
   navigateTo,
   getRevealedKey: () => activeSecretOrPlaceholder(),
   revealDefaultKey: () => (state.defaultKey ? ensureRevealedKey(state.defaultKey.id) : Promise.resolve(null)),
   async onAuthSuccess(nextPath = "/home") {
-    await fetchAuthState();
-    await navigateTo(nextPath);
+    const next = new URL(nextPath, location.origin);
+    location.replace(next.origin === location.origin ? next.href : "/home");
   },
 };

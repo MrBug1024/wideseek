@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 
-_SENT_END = re.compile(r"(?<=[。！？!?；;\.])\s*|\n+")
+_SENT_END = re.compile(r"(?<=[。！？!?；;])\s*|(?<=\.)\s+|\n+")
 
 
 def split_sentences(text: str) -> list[str]:

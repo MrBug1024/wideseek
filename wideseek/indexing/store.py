@@ -456,7 +456,7 @@ def to_hit(pl: dict, score: float, rank: int) -> SearchHit:
         category=pl.get("category"),
         lang=pl.get("lang"),
         author=pl.get("author"),
-        extra={**(pl.get("extra") or {}), "image": pl.get("image")},
+        extra={**(pl.get("extra") or {}), "image": pl.get("image"), "_read_url": pl.get("url")},
         text=text,
         indexed=True,
     )

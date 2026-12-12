@@ -8,6 +8,7 @@ import time
 from dataclasses import dataclass, field
 from urllib import robotparser
 from urllib.parse import urljoin, urlsplit
+from weakref import WeakValueDictionary
 
 from ..cache import cache_get, cache_set
 from ..config import get_settings
@@ -17,7 +18,7 @@ from ..utils import sha1_hex
 
 log = logging.getLogger("wideseek.fetcher")
 _roster: dict[str, tuple[float, robotparser.RobotFileParser]] = {}
-_roster_lock = asyncio.Lock()
+_roster_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 _RobotTTL = 3600 * 6
 
 
@@ -69,7 +70,8 @@ async def _allowed_by_robots(url: str, ua: str) -> bool:
     if cached and now - cached[0] < _RobotTTL:
         rp = cached[1]
     else:
-        async with _roster_lock:
+        # Coalesce requests to one origin while unrelated hosts use their own deadline.
+        async with _roster_locks.setdefault(origin, asyncio.Lock()):
             cached = _roster.get(origin)
             if cached and now - cached[0] < _RobotTTL:
                 rp = cached[1]
@@ -99,7 +101,7 @@ async def fetch_many(urls: list[str], *, concurrency: int | None = None, timeout
     return await asyncio.gather(*tasks)
 
 
-async def fetch_one(url: str, *, sem: asyncio.Semaphore | None = None, timeout: float | None = None, respect_robots: bool | None = None, use_cache: bool = True) -> FetchedPage:
+async def fetch_one(url: str, *, sem: asyncio.Semaphore | None = None, timeout: float | None = None, respect_robots: bool | None = None, use_cache: bool = True, follow_redirects: bool = True) -> FetchedPage:
     s = get_settings()
     # SSRF guard: validate before the cache is consulted so a stale/poisoned entry can never
     # be the only thing standing between a caller and an internal page.
@@ -108,7 +110,7 @@ async def fetch_one(url: str, *, sem: asyncio.Semaphore | None = None, timeout: 
     except BlockedURLError as e:
         log.info("blocked fetch %s: %s", url, e)
         return FetchedPage(url=url, error=f"blocked: {e}"[:200])
-    key = "page:" + sha1_hex(url)
+    key = ("page:" if follow_redirects else "single-hop:") + sha1_hex(url)
     if use_cache:
         hit = cache_get(key)
         if hit is not None:
@@ -128,9 +130,9 @@ async def fetch_one(url: str, *, sem: asyncio.Semaphore | None = None, timeout: 
     try:
         if sem:
             async with sem:
-                r = await safe_get(client, url, timeout=timeout or s.fetch_timeout, first_hop_validated=True)
+                r = await safe_get(client, url, timeout=timeout or s.fetch_timeout, first_hop_validated=True, follow_redirects=follow_redirects)
         else:
-            r = await safe_get(client, url, timeout=timeout or s.fetch_timeout, first_hop_validated=True)
+            r = await safe_get(client, url, timeout=timeout or s.fetch_timeout, first_hop_validated=True, follow_redirects=follow_redirects)
         fp.status = r.status_code
         fp.final_url = str(r.url)
         fp.headers = dict(r.headers)
@@ -144,7 +146,7 @@ async def fetch_one(url: str, *, sem: asyncio.Semaphore | None = None, timeout: 
     except Exception as e:  # noqa: BLE001
         fp.error = f"{type(e).__name__}: {e}"[:200]
     fp.elapsed = time.time() - t0
-    if fp.ok:
+    if fp.ok and use_cache:
         cache_set(key, fp.__dict__, s.cache_ttl_page)
     return fp
 

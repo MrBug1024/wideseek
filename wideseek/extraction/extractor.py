@@ -8,17 +8,13 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 
+from ..media import ranked_images
 from ..models import guess_category
 from ..utils import detect_lang, normalize_url, parse_date, strip_html, url_domain
 from .fetcher import FetchedPage
 
 log = logging.getLogger("wideseek.extractor")
 
-_BAD_IMG_RE = re.compile(
-    r"(^data:|1x1|pixel|beacon|tracker|analytics|sprite|spacer|blank\.gif|logo|favicon|icon|avatar|badge|emoji|"
-    r"hover|vipPop|pop-c|empty\.png|placeholder|qrcode|qr_code|loading\.gif|statichuoshan\.shuidi|\.svg(\?|$)|\.ico(\?|$))",
-    re.I,
-)
 _VIDEO_EMBED_RE = re.compile(
     r"(youtube\.com/embed/|youtube-nocookie\.com/embed/|player\.bilibili\.com/|bilibili\.com/video/|player\.vimeo\.com/|v\.qq\.com/|player\.youku\.com/|ted\.com/talks/|loom\.com/embed/)",
     re.I,
@@ -26,14 +22,6 @@ _VIDEO_EMBED_RE = re.compile(
 _VIDEO_EXT_RE = re.compile(r"\.(mp4|webm|m3u8|mov)(\?|$)", re.I)
 _AUDIO_EXT_RE = re.compile(r"\.(mp3|m4a|wav|ogg|flac|aac)(\?|$)", re.I)
 _FILE_EXT_RE = re.compile(r"\.(pdf|docx?|xlsx?|pptx?|csv|tsv|parquet|jsonl|zip|tar\.gz)(\?|$)", re.I)
-_SKIP_LINK_RE = re.compile(
-    r"(^javascript:|^mailto:|^tel:|^#|/login|/signin|/signup|/register|/logout|/cart|intent/tweet|sharer\.php|"
-    r"weibo\.com/share|beian\.miit\.gov\.cn|icp\.chinaz|baidu\.com/(?:duty|cache/sethelp|s\?)|"
-    r"(?:home|ir|help|e|jianyi)\.baidu\.com|sohu\.com/about|163\.com/special/.*about|sina\.com\.cn/intro)",
-    re.I,
-)
-
-
 @dataclass
 class Extracted:
     url: str
@@ -57,10 +45,15 @@ class Extracted:
 
     @property
     def ok(self) -> bool:
-        return len(self.text) >= 80 and bool(self.title or self.text)
+        return (bool(self.extra.get("work")) or len(self.text.strip()) >= 80
+                or any(im.get("caption") or (im.get("type") == "article" and im.get("alt"))
+                       for im in self.media.get("images", [])))
 
-    def compact_media(self) -> dict[str, list[dict[str, Any]]]:
-        return {k: v for k, v in (self.media or {}).items() if v}
+    def compact_media(self, query: str = "") -> dict[str, list[dict[str, Any]]]:
+        media = {k: v for k, v in self.media.items() if v}
+        if images := media.get("images"):
+            media["images"] = (ranked_images(images, self.url, query) if query else images)[:15]
+        return media
 
     def compact_links(self, max_citations: int = 12, max_subpages: int = 12) -> dict[str, list[dict[str, Any]]]:
         out: dict[str, list[dict[str, Any]]] = {}
@@ -87,14 +80,48 @@ def _meta(html: str, *names: str) -> str | None:
     return None
 
 
-def _jsonld(html: str) -> dict:
+def _work_attribution(node: dict) -> dict:
+    """Keep the byline and dates on the work that supplied them."""
+    byline = node.get("author") or node.get("creator")
+    title = node.get("headline") or node.get("name")
+    if not isinstance(title, str) or not byline:
+        return {}
+    authors = byline if isinstance(byline, list) else [byline]
+    credits = []
+    for author in authors:
+        name = _clean_author(author)
+        credit = {"name": name} if name else {}
+        if isinstance(author, dict):
+            identifier = author.get("identifier")
+            if isinstance(identifier, dict):
+                identifier = identifier.get("value")
+            for key, val in (("identifier", identifier), ("alternateName", author.get("alternateName"))):
+                if isinstance(val, (str, int)) and val:
+                    credit[key] = str(val)[:200]
+        if credit:
+            credits.append(credit)
+    if not credits:
+        return {}
+    work = {"title": title[:300], "authors": credits}
+    for key in ("datePublished", "uploadDate"):
+        raw = node.get(key)
+        if isinstance(raw, str) and (day := parse_date(raw)):
+            work[key] = day.isoformat()
+    return work
+
+
+def _jsonld(html: str, page_url: str) -> dict:
     out: dict = {}
     videos: list[dict[str, Any]] = []
+    typed_nodes = 0
+    linked_works = []
+    standalone_work = None
     for m in re.finditer(r'<script[^>]+type=["\']application/ld\+json["\'][^>]*>(.*?)</script>', html, re.S | re.I):
         try:
             data = json.loads(m.group(1).strip())
         except Exception:
             log.debug("skipping invalid ld+json block", exc_info=True)
+            continue
         items = data if isinstance(data, list) else [data]
         if isinstance(data, dict) and "@graph" in data and isinstance(data["@graph"], list):
             items = data["@graph"]
@@ -112,6 +139,19 @@ def _jsonld(html: str) -> dict:
                     t[0] if t else None,
                 )
             t_str = str(t or "")
+            typed_nodes += bool(t_str)
+            if t_str.endswith(("Article", "Posting")) or t_str in ("VideoObject", "AudioObject", "CreativeWork", "Report"):
+                location = it.get("mainEntityOfPage") or it.get("url") or it.get("@id")
+                if isinstance(location, dict):
+                    location = location.get("@id")
+                if isinstance(location, str):
+                    try:
+                        if normalize_url(urljoin(page_url, location)) == normalize_url(page_url):
+                            linked_works.append(it)
+                    except ValueError:
+                        log.debug("ignoring malformed structured work address")
+                elif location is None:
+                    standalone_work = it
             if t_str == "VideoObject":
                 v_url = it.get("contentUrl") or it.get("embedUrl")
                 if isinstance(v_url, str) and v_url.startswith("http"):
@@ -121,6 +161,9 @@ def _jsonld(html: str) -> dict:
                 for k in ("headline", "name", "description", "datePublished", "dateModified", "image", "author", "publisher", "keywords", "hiringOrganization", "jobLocation"):
                     if k in it and k not in out:
                         out[k] = it[k]
+    primary = linked_works[0] if len(linked_works) == 1 else standalone_work if typed_nodes == 1 else None
+    if primary and (work := _work_attribution(primary)):
+        out["_work"] = work
     if videos:
         out["_videos"] = videos
     return out
@@ -136,7 +179,7 @@ def _clean_author(a) -> str | None:
         return _clean_author(a.get("name") or a.get("given"))
     s = strip_html(str(a))[:100].strip()
     toks = s.split()
-    if re.search(r"昵称|邮箱|引用|评论|登录|注册|admin$|^\w+@\w+|https?://|投稿|编辑|来源", s, re.I):
+    if re.search(r"(?:https?://|[^\s@]+@[^\s@]+\.[^\s@]+)", s, re.I):
         return None
     if len(toks) > 6 or (len(set(toks)) < len(toks) * 0.6 and len(toks) > 1) or len(s) < 2:
         return None
@@ -181,7 +224,7 @@ def _extract_dom_assets(html: str, page_url: str, ld: dict, og_image: str | None
     subpages: list[dict[str, Any]] = []
     outline: list[dict[str, Any]] = []
 
-    seen_img: set[str] = set()
+    seen_img: dict[str, dict[str, Any]] = {}
     seen_vid: set[str] = set()
     seen_aud: set[str] = set()
     seen_file: set[str] = set()
@@ -191,18 +234,21 @@ def _extract_dom_assets(html: str, page_url: str, ld: dict, og_image: str | None
     base_dom = url_domain(page_url)
     norm_self = normalize_url(page_url)
 
-    def add_img(u: str | None, alt: str = "", kind: str = "content") -> None:
+    def add_img(u: str | None, *, kind: str, alt: str = "", caption: str = "", title: str = "", adjacent: str = "") -> None:
         ab = _abs_http(page_url, u)
-        if not ab or _BAD_IMG_RE.search(ab) or len(images) >= 15:
+        if not ab:
             return
-        nu = normalize_url(ab)
-        if nu in seen_img:
-            return
-        seen_img.add(nu)
-        item: dict[str, Any] = {"url": ab, "type": kind}
-        if alt:
-            item["alt"] = alt[:140]
-        images.append(item)
+        # Keep the full address. Query parameters can select distinct pictures.
+        item = seen_img.get(ab)
+        if item is None:
+            if len(images) >= 128:
+                return
+            item = {"url": ab, "type": kind, "source_url": page_url, "evidence_origin": "page"}
+            seen_img[ab] = item
+            images.append(item)
+        for key, value in (("alt", alt), ("caption", caption), ("title", title), ("adjacent_text", adjacent)):
+            if value:
+                item.setdefault(key, value[:400])
 
     def add_video(u: str | None, title: str = "") -> None:
         ab = _abs_http(page_url, u)
@@ -251,8 +297,13 @@ def _extract_dom_assets(html: str, page_url: str, ld: dict, og_image: str | None
     ld_img = ld.get("image")
     if isinstance(ld_img, str):
         add_img(ld_img, kind="cover")
-    elif isinstance(ld_img, dict) and ld_img.get("url"):
-        add_img(str(ld_img["url"]), kind="cover")
+    else:
+        for obj in ld_img if isinstance(ld_img, list) else [ld_img]:
+            if isinstance(obj, dict):
+                asset = obj.get("contentUrl") or obj.get("url")
+                caption = obj.get("caption")
+                if isinstance(asset, str):
+                    add_img(asset, kind="cover", caption=strip_html(caption) if isinstance(caption, str) else "")
     for v in ld.get("_videos") or []:
         add_video(v.get("url"), v.get("title", ""))
 
@@ -267,6 +318,12 @@ def _extract_dom_assets(html: str, page_url: str, ld: dict, og_image: str | None
         from lxml import html as lhtml
 
         tree = lhtml.fromstring(html)
+        # Landmarks and visibility describe page chrome across sites and languages.
+        for node in tree.xpath("//nav | //footer | //aside | //form | //header[not(ancestor::article or ancestor::main)]"
+                               " | //*[@hidden or @aria-hidden='true' or @role='navigation' or @role='banner' or @role='contentinfo']"):
+            parent = node.getparent()
+            if parent is not None:
+                parent.remove(node)
         main_nodes = tree.xpath("//article") or tree.xpath("//main")
         main_set = set()
         if main_nodes:
@@ -290,9 +347,29 @@ def _extract_dom_assets(html: str, page_url: str, ld: dict, og_image: str | None
             h = img.get("height") or ""
             if (w.isdigit() and int(w) < 80) or (h.isdigit() and int(h) < 80):
                 continue
-            raw_src = img.get("src") or img.get("data-src") or img.get("data-original") or img.get("data-lazy-src")
-            alt = strip_html(img.get("alt") or img.get("title") or "")
-            add_img(raw_src, alt=alt, kind="article" if img in main_set else "page")
+            raw_src = next((v for key in ("data-original", "data-src", "data-lazy-src", "src")
+                            if (v := img.get(key)) and _abs_http(page_url, v)), None)
+            caption = ""
+            figures = img.xpath("ancestor::figure[1]")
+            if figures and len(figures[0].xpath(".//img")) == 1:
+                caps = figures[0].xpath("./figcaption")
+                if len(caps) == 1:
+                    # Creator/credit fields describe authorship, not the pictured subject.
+                    words = caps[0].xpath(".//text()[not(ancestor::*[@itemprop='creator' or @itemprop='creditText' or @itemprop='copyrightNotice' or @rel='author'])]")
+                    caption = " ".join(" ".join(words).split())
+            adjacent = ""
+            if not figures and img in main_set:
+                # Some articles put a short, unmarked caption below a standalone
+                # picture. Keep its weaker provenance for semantic review.
+                blocks = img.xpath("ancestor::p[1]")
+                if blocks and len(blocks[0].xpath(".//img")) == 1 and not blocks[0].text_content().strip():
+                    following = blocks[0].getnext()
+                    if following is not None and following.tag == "p" and not following.xpath(".//img|.//a|.//video"):
+                        line = following.text_content().strip()
+                        if 0 < len(line) <= 180:
+                            adjacent = line
+            add_img(raw_src, adjacent=adjacent, alt=strip_html(img.get("alt") or ""), title=strip_html(img.get("title") or ""),
+                    caption=caption, kind="article" if img in main_set else "page")
 
         # 3. Video & Audio tags + Embed iframes
         for v_el in tree.xpath("//video"):
@@ -312,7 +389,7 @@ def _extract_dom_assets(html: str, page_url: str, ld: dict, og_image: str | None
         a_els = sorted(tree.xpath("//a[@href]"), key=lambda el: 0 if el in main_set else 1)
         for a in a_els:
             raw_href = (a.get("href") or "").strip()
-            if not raw_href or _SKIP_LINK_RE.search(raw_href):
+            if not raw_href or raw_href.startswith("#"):
                 continue
             ab = _abs_http(page_url, raw_href)
             if not ab:
@@ -343,6 +420,7 @@ def _extract_dom_assets(html: str, page_url: str, ld: dict, og_image: str | None
                             "title": anchor or dom,
                             "domain": dom,
                             "category": guess_category(ab, anchor),
+                            "in_body": in_body,
                         }
                     )
             elif dom == base_dom:
@@ -419,7 +497,9 @@ def extract_html(fp: FetchedPage) -> Extracted:
     html = fp.text()
     url = fp.final_url or fp.url
     ex = Extracted(url=url)
-    ld = _jsonld(html)
+    ld = _jsonld(html, url)
+    if work := ld.get("_work"):
+        ex.extra["work"] = work
     try:
         import trafilatura
 
@@ -478,12 +558,15 @@ def extract_html(fp: FetchedPage) -> Extracted:
         ex.title = strip_html(m.group(1)) if m else ""
     if not ex.description:
         ex.description = _meta(html, "og:description", "description", "twitter:description")
+    if work:
+        ex.title = ex.title or work["title"]
+        ex.author = ", ".join(a["name"] for a in work["authors"] if a.get("name")) or ex.author
+        ex.published_date = work.get("datePublished") or work.get("uploadDate") or ex.published_date
     if not ex.author:
         ex.author = _clean_author(ld.get("author")) or _meta(html, "author", "article:author", "parsely-author")
     if not ex.published_date:
         d = (
             ld.get("datePublished")
-            or ld.get("dateModified")
             or _meta(
                 html,
                 "article:published_time",

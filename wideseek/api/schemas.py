@@ -91,7 +91,8 @@ class SearchRequestIn(BaseModel):
         text_max = None
         want_text = bool(self.include_text)
         want_hl = True
-        hl_max = None
+        hl_max = hl_query = None
+        hl_items = 3
         want_media = self.include_media
         want_links = self.include_links
         subpages_n = self.subpages or 0
@@ -105,6 +106,9 @@ class SearchRequestIn(BaseModel):
             if isinstance(self.contents.highlights, HighlightsOptions):
                 want_hl = True
                 hl_max = self.contents.highlights.max_characters
+                hl_query = self.contents.highlights.query
+                if self.contents.highlights.num_sentences is not None:
+                    hl_items = self.contents.highlights.num_sentences
             elif isinstance(self.contents.highlights, bool):
                 want_hl = self.contents.highlights
             if self.contents.media is not None:
@@ -129,6 +133,8 @@ class SearchRequestIn(BaseModel):
             text_max_chars=text_max,
             highlights=want_hl,
             highlight_max_chars=hl_max,
+            highlight_query=hl_query,
+            highlight_items=hl_items,
             include_media=want_media,
             include_links=want_links,
             subpages=subpages_n,
@@ -159,6 +165,8 @@ class SearchResponseOut(BaseModel):
     deduped_count: int = Field(0, alias="dedupedCount")
     filtered_noise_count: int = Field(0, alias="filteredNoiseCount")
     deep_trace: list[dict] = Field(default_factory=list, alias="deepTrace")
+    manual_search_links: list[dict[str, str]] = Field(default_factory=list, alias="manualSearchLinks",
+                                                      description="Interactive publisher searches available after a scoped miss.")
     cached: bool = False
     cached_latency_ms: int | None = Field(None, alias="cachedLatencyMs")
 
@@ -228,6 +236,24 @@ class AnswerRequestIn(BaseModel):
     @classmethod
     def _cat(cls, v):
         return normalize_category(v) if isinstance(v, str) else v
+
+
+class AnswerCitationOut(BaseModel):
+    """The id is the 1-based reference number used in the generated answer."""
+
+    id: str
+    url: str
+    title: str | None = None
+    published_date: str | None = Field(None, alias="publishedDate")
+    text: str
+
+
+class AnswerResponseOut(BaseModel):
+    answer: str
+    model: str
+    results: list[dict]
+    citations: list[AnswerCitationOut]
+    search_ms: int
 
 
 class AgentMessageIn(BaseModel):

@@ -19,6 +19,7 @@ from .console import router as console_router
 from .schemas import (
     AgentChatRequestIn,
     AnswerRequestIn,
+    AnswerResponseOut,
     ApiKeyCreateIn,
     ChatCompletionsRequestIn,
     ContentOptions,
@@ -82,6 +83,21 @@ async def lifespan(app: FastAPI):
     from ..http import close_client
 
     await close_client()
+
+
+def _answer_citations(results: list[dict]) -> list[dict]:
+    """Exa-style ``citations`` (1-based ``id`` matches the ``[n]`` markers in the answer text)."""
+    return [
+        {
+            "id": str(i + 1),
+            "url": r.get("url"),
+            "title": r.get("title"),
+            "publishedDate": r.get("published_date") or r.get("publishedDate"),
+            "text": r.get("snippet") or "\n".join(r.get("highlights") or []),
+        }
+        for i, r in enumerate(results)
+        if r.get("url")
+    ]
 
 
 def create_app() -> FastAPI:
@@ -215,21 +231,24 @@ def create_app() -> FastAPI:
         with_text = bool(body.text)
         if isinstance(body.text, ContentOptions) and body.text.max_characters:
             text_max = body.text.max_characters
-        hl_query, hl_max, with_hl = None, None, bool(body.highlights)
-        if isinstance(body.highlights, HighlightsOptions) and body.highlights.max_characters:
-            hl_max = body.highlights.max_characters
-        if isinstance(body.highlights, HighlightsOptions) and body.highlights.query:
-            hl_query = body.highlights.query
+        hl_query = hl_max = None
+        hl_items = 3
+        if isinstance(body.highlights, HighlightsOptions):
+            hl_max, hl_query = body.highlights.max_characters, body.highlights.query
+            if body.highlights.num_sentences is not None:
+                hl_items = body.highlights.num_sentences
         sub_target = (
             " ".join(body.subpage_target) if isinstance(body.subpage_target, list) else body.subpage_target
         )
         out = await Orchestrator.get().contents(
             urls,
-            text_max_chars=text_max or hl_max,
+            text_max_chars=text_max,
+            highlight_max_chars=hl_max,
+            highlight_items=hl_items,
             highlights_query=hl_query,
             livecrawl=body.livecrawl,
             with_text=with_text,
-            with_highlights_flag=with_hl,
+            with_highlights_flag=bool(body.highlights),
             with_media=body.media,
             with_links=body.links,
             subpages=body.subpages,
@@ -269,8 +288,8 @@ def create_app() -> FastAPI:
             raise _internal_error("drilldown_failed", message="drilldown failed") from e
 
     # ------------------------------------------------------------------ answer (single-turn RAG)
-    @app.post("/answer")
-    @app.post("/v1/answer", include_in_schema=False)
+    @app.post("/answer", response_model=AnswerResponseOut, responses={200: {"content": {"text/event-stream": {}}}})
+    @app.post("/v1/answer", response_model=AnswerResponseOut, include_in_schema=False)
     async def answer(body: AnswerRequestIn, _key=Depends(require_scope("answer"))):
         from ..retrieval.orchestrator import Orchestrator
 
@@ -294,6 +313,7 @@ def create_app() -> FastAPI:
             }
             for r in prep["results"]
         ]
+        citations = _answer_citations(prep["results"])
         llm_kw: dict = {"temperature": 0.3, "max_tokens": 1200}
         if body.model:
             llm_kw["model"] = body.model
@@ -301,10 +321,17 @@ def create_app() -> FastAPI:
             llm_kw["enable_thinking"] = body.thinking
         if not body.stream:
             txt = await client.chat(messages, **llm_kw)
-            return {"answer": txt, "model": client.model, "results": results, "search_ms": prep["search_ms"]}
+            return {
+                "answer": txt,
+                "model": client.model,
+                "results": results,
+                # Exa-compatible alias: the [n] markers in the answer index into this list.
+                "citations": citations,
+                "search_ms": prep["search_ms"],
+            }
 
         async def gen():
-            yield f"data: {json.dumps({'type': 'results', 'results': results, 'model': client.model}, ensure_ascii=False)}\n\n"
+            yield f"data: {json.dumps({'type': 'results', 'results': results, 'citations': citations, 'model': client.model}, ensure_ascii=False)}\n\n"
             async for tok in client.stream(messages, **llm_kw):
                 yield f"data: {json.dumps({'type': 'token', 'text': tok}, ensure_ascii=False)}\n\n"
             yield f"data: {json.dumps({'type': 'done', 'model': client.model})}\n\n"
@@ -355,7 +382,7 @@ def create_app() -> FastAPI:
     @app.post("/v1/chat/completions")
     async def openai_chat_completions(body: ChatCompletionsRequestIn, _key=Depends(require_scope("agent"))):
         """OpenAI-compatible multi-turn web-search chat endpoint for third-party SDKs (LangChain, Dify, Cursor, etc.)."""
-        from ..agent.chat import SearchAgent
+        from ..agent.chat import SearchAgent, strip_sources_footer
 
         agent = SearchAgent()
         chosen_model = None if body.model in ("wideseek", "wideseek-agent", "auto", "") else body.model
@@ -372,8 +399,8 @@ def create_app() -> FastAPI:
                 res = await agent.run_once(body.messages, **kw)
             except RuntimeError as e:
                 raise HTTPException(412, str(e)) from e
-            refs = "\n".join(f"[{i + 1}] {r.get('title')} - {r.get('url')}" for i, r in enumerate((res.get("results") or [])[:8]))
-            full_txt = res["answer"] + (f"\n\n---\nSources:\n{refs}" if refs else "")
+            refs = "\n".join(f"[{r.get('source_id', i + 1)}] {r.get('title')} - {r.get('url')}" for i, r in enumerate(res.get("results") or []))
+            full_txt = strip_sources_footer(res["answer"]) + f"\n\n---\nSources:\n{refs}" if refs else res["answer"]
             return {
                 "id": cid,
                 "object": "chat.completion",
@@ -388,6 +415,7 @@ def create_app() -> FastAPI:
                 ],
                 "citations": [r.get("url") for r in (res.get("results") or []) if r.get("url")],
                 "results": res.get("results") or [],
+                "media": res.get("media") or {},
             }
 
         async def sse_gen():
@@ -406,7 +434,7 @@ def create_app() -> FastAPI:
                     yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
             if sources:
                 refs = "\n\n---\nSources:\n" + "\n".join(
-                    f"[{i + 1}] {r.get('title')} - {r.get('url')}" for i, r in enumerate(sources[:8])
+                    f"[{r.get('source_id', i + 1)}] {r.get('title')} - {r.get('url')}" for i, r in enumerate(sources)
                 )
                 ref_chunk = {
                     "id": cid,

@@ -1,129 +1,75 @@
-"""Result fusion: weighted RRF over provider lists, spam/enterprise-farm demotion, diversity cap & post-filters."""
+"""Weighted reciprocal rank fusion, canonical deduplication, diversity and request filters."""
 from __future__ import annotations
 
 import logging
 import math
 import re
 from collections import defaultdict
+from dataclasses import replace
+from urllib.parse import unquote, urlsplit
 
 from ..config import get_settings
-from ..models import ParsedQuery, SearchHit
+from ..models import ParsedQuery, SearchHit, source_engine
+from ..net_guard import check_url_static
 from ..utils import url_domain
+from .quality import technical_query_terms, technical_source
 
 log = logging.getLogger("wideseek.fusion")
-
-_BAD_DOMAINS = {
-    ".schema.org",
-    "w3.org",
-    "example.com",
-    "example.org",
-    "localhost",
-    "youtube.com/redirect",
-    "ai.so.com",
-    "api.crossref.org",
-    "api.openalex.org",
-    "api.semanticscholar.org",
-    "api.github.com",
-}
-_BAD_URL_RE = re.compile(
-    r"(^https?://api\.(?:crossref|openalex|semanticscholar|github)\.|/v1/works/[^/]+/transform\b)",
-    re.I,
-)
-
-# Chinese character dictionary / decoy domains (filtered unless user actually asks about a character)
-_DICT_SPAM_DOMAINS = {
-    "zdic.net",
-    "hanyuguoxue.com",
-    "hgcha.com",
-    "chagushici.com",
-    "hanyu.baidu.com",
-    "xh.5156edu.com",
-    "zd.diyifanwen.com",
-}
-_DICT_TITLE_RE = re.compile(
-    r"(汉语汉字|汉语文字|中华姓氏|的拼音[,，]|字的意思|部首[,，、]笔画|的意思与解释|历史上的\d+位杰出人物)",
-    re.I,
-)
-_DICT_INTENT_RE = re.compile(r"(汉字|拼音|部首|笔画|组词|怎么读|的意思|姓氏|字源|definition|meaning|etymology)", re.I)
-
-# Enterprise-registry / scraper directory farms that flood domestic search results whenever any company name appears
-CORP_DIRECTORY_DOMAINS = {
-    "qcc.com",
-    "qichacha.com",
-    "qichamao.com",
-    "tianyancha.com",
-    "tianyancha.cn",
-    "aiqicha.baidu.com",
-    "aiqicha.com",
-    "xin.baidu.com",
-    "qixin.com",
-    "qixin007.com",
-    "shuidi.cn",
-    "shuididp.cn",
-    "qinainai.com",
-    "riskbird.com",
-    "yellowurl.cn",
-    "huaxiataike.com",
-    "jobui.com",
-    "kanzhun.com",
-    "qianzhan.com",
-    "10100.com",
-    "leshanvc.net",
-    "11467.com",
-    "huangye88.com",
-    "b2b.hc360.com",
-}
-_CORP_URL_RE = re.compile(r"(1688\.com/xinyong/|/company_annual_|/owner_resume\?|/firm_[a-z0-9]+|企业黄页|企业工商信用信息)", re.I)
-
-_CORP_REGISTRY_INTENT_RE = re.compile(
-    r"(工商|企查查|天眼查|爱企查|启信宝|水滴信用|注册资本|股权|股东|信用代码|企业年报|法律诉讼|企业风险|经营范围|企业信息|公司简介)"
-    # Corporate roles: the ONLY sources that answer "法人是谁" are the registry sites, so they must
-    # not be filtered out as directory spam.
-    r"|(法人|法定代表人|法人代表|实控人|实际控制人|受益所有人|董监高|主要人员|高管|董事长|总经理|监事|董事|合伙人|创始人)"
-    # Registration / filing attributes
-    r"|(实缴资本|注册资金|统一社会信用代码|成立日期|工商登记|营业执照|注册地址|经营地址|企业类型|所属行业"
-    r"|人员规模|核准日期|对外投资|分公司|子公司|控股|参股|行政处罚|经营异常|被执行人|失信|参保人数|年报"
-    r"|股权结构|股权穿透|上市|股票代码|证券代码|法定代表人|企业信用)",
-    re.I,
-)
 
 # Categories where strict hard-filtering is appropriate (narrow verticals); broad/cross-cutting intents use soft boosting
 _HARD_FILTER_CATS = {"research paper", "github", "pdf", "video", "patent", "dataset", "jobs"}
 
 
-def is_corp_directory_domain(url_or_dom: str) -> bool:
-    if _CORP_URL_RE.search(url_or_dom or ""):
-        return True
-    dom = url_domain(url_or_dom) if "://" in url_or_dom else url_or_dom.lower().removeprefix("www.")
-    return any(dom == d or dom.endswith("." + d) for d in CORP_DIRECTORY_DOMAINS)
-
-
 def wants_corp_registry(pq: ParsedQuery) -> bool:
-    if any(v in (pq.verticals or []) for v in ("images", "people")) or pq.category in ("image", "people"):
-        return False
-    if pq.category == "company":
-        return True
-    q = f"{pq.original or ''} {pq.search_query or ''}"
-    if _CORP_REGISTRY_INTENT_RE.search(q):
-        return True
-    # Searching a full Chinese legal company name (without photo/LinkedIn intent) legitimately needs
-    # primary corporate registry & annual report sources (企查查/启信宝/爱企查/红盾)
-    if re.search(r"[\u4e00-\u9fff]{4,24}(?:有限责任公司|股份有限公司|有限公司)", q) and not re.search(
-        r"(照片|头像|领英|linkedin|面试|面经|招聘)", q, re.I
-    ):
-        return True
-    return False
+    return pq.category == "company" or pq.intent == "company"
 
 
-def _is_dict_spam(h: SearchHit, pq: ParsedQuery) -> bool:
-    if _DICT_INTENT_RE.search(pq.original or ""):
-        return False
-    dom = url_domain(h.url)
-    if any(dom == d or dom.endswith("." + d) for d in _DICT_SPAM_DOMAINS):
-        return True
-    if _DICT_TITLE_RE.search(h.title or ""):
-        return True
-    return False
+_YEAR = re.compile(r"(?<![a-z0-9])(?:19|20)\d{2}(?![a-z0-9])", re.I)
+# FY is the compact identifier for a fiscal period. Prefer that explicit
+# identifier to incidental four-digit numbers elsewhere in a headline.
+_FISCAL_YEAR = re.compile(r"(?<![a-z0-9])fy[ ’'-]?(\d{4}|\d{2})(?!\d)", re.I)
+
+
+def _named_years(text: str) -> set[str]:
+    return set(_FISCAL_YEAR.findall(text)) or set(_YEAR.findall(text))
+
+
+def _matches_year(hit: SearchHit, requested: set[str]) -> bool:
+    # Path as fallback only. A URL's publication year or numeric tracking parameter
+    # must not override the reporting period stated in the headline.
+    years = _named_years(hit.title) or _named_years(urlsplit(hit.url).path)
+    return not years or any(a.endswith(b) or b.endswith(a) for a in years for b in requested)
+
+
+def _reconcile_publisher_links(lists: dict[str, list[SearchHit]]) -> None:
+    """Match opaque feed entries to an unambiguous article returned by another source."""
+    unresolved = [h for hits in lists.values() for h in hits if h.extra.get("unresolved_publisher")]
+    if not unresolved:
+        return
+    by_host: dict[str, list[SearchHit]] = defaultdict(list)
+    for hits in lists.values():
+        for h in hits:
+            if h.title and not h.extra.get("unresolved_publisher"):
+                by_host[url_domain(h.url)].append(h)
+    for h in unresolved:
+        publisher = h.extra["unresolved_publisher"]
+        suffix = f" - {h.author}".casefold() if h.author else ""
+        title = h.title.casefold().removesuffix(suffix).strip()
+        matches = {
+            cand.norm_url: cand.url for host, candidates in by_host.items()
+            if host == publisher or host.endswith("." + publisher)
+            for cand in candidates
+            if cand.title.casefold().removesuffix(suffix).strip() == title and urlsplit(cand.url).path.strip("/")
+        }
+        if len(matches) == 1:
+            try:
+                url = check_url_static(next(iter(matches.values())))
+            except ValueError as exc:
+                log.debug("ignoring invalid publisher article: %s", exc)
+                continue
+            h.extra["redirect_from"] = h.url
+            h.extra.pop("unresolved_publisher")
+            h.url = url
 
 
 def fuse_with_stats(
@@ -136,40 +82,62 @@ def fuse_with_stats(
 ) -> tuple[list[SearchHit], dict[str, int]]:
     """Weighted Reciprocal Rank Fusion + authority/originality calibration +
     canonical content deduplication + strict noise gating + domain diversity."""
-    from .quality import authority_profile, deduplicate_canonical, filter_irrelevant_hits
+    from .quality import authority_profile, competing_titles, deduplicate_canonical, filter_irrelevant_hits
 
     s = get_settings()
     k = s.rrf_k
     by_url: dict[str, SearchHit] = {}
-    scores: dict[str, float] = defaultdict(float)
+    votes: dict[str, dict[str, float]] = defaultdict(dict)
+    # Enrichment and reranking mutate hits. Keep the provider lists and their
+    # original ranks intact for a second fusion pass after a retry or deep hop.
+    lists = {src: [replace(h, extra=h.extra.copy(), sources=[]) for h in hits] for src, hits in lists.items()}
+    _reconcile_publisher_links(lists)
     raw_url_dups = 0
-    for provider_name, hits in lists.items():
-        base = provider_name.split("@")[0]
-        w = float(s.source_weights.get(provider_name, s.source_weights.get(base, 0.8)))
+    for provider_name, hits in sorted(lists.items()):
+        base = provider_name.partition("@")[0]
+        engine = source_engine(base)
+        w = s.source_weights.get(provider_name, s.source_weights.get(base, s.source_weights.get(engine, 1.0)))
         for h in hits:
             if not h.url or not h.url.startswith("http"):
                 continue
+            # Crossref's content-negotiation REST route identifies the work by DOI.
+            # Expose its landing identifier for unscoped queries, not the API response.
+            try:
+                parts = urlsplit(h.url)
+                _ = parts.port  # Reject an invalid authority before dedup parses it again.
+            except ValueError as exc:
+                log.debug("discarded malformed provider address: %s", exc)
+                continue
+            if parts.hostname == "api.crossref.org" and not pq.include_domains:
+                work = re.fullmatch(r"/(?:v\d+/)?works/(10\.\d{4,9}/.+?)/transform(?:/[^/]*)?", unquote(parts.path), re.I)
+                if work:
+                    h.url = "https://doi.org/" + work[1]
             u = h.norm_url
             if u in by_url:
                 by_url[u].merge(h)
                 raw_url_dups += 1
             else:
                 by_url[u] = h
-                h.sources = []
-            if provider_name not in by_url[u].sources:
-                by_url[u].sources.append(provider_name)
-            scores[u] += w * 1.0 / (k + h.rank + 1)
+            contribution = w / (k + h.rank + 1)
+            if engine not in votes[u]:
+                by_url[u].sources.append(base)
+                votes[u][engine] = contribution
+            else:
+                votes[u][engine] = max(votes[u][engine], contribution)
 
     merged = list(by_url.values())
-    allow_corp = wants_corp_registry(pq)
     want_images = pq.category == "image" or "images" in (pq.verticals or [])
+    tech_terms = technical_query_terms(pq)
+    query_years = set() if pq.start_date or pq.end_date else _named_years(pq.original)
 
     for h in merged:
         # Local neural cache corroboration gets half weight so stale cached pages never drown fresh primary docs
-        non_neural_srcs = [src for src in h.sources if not src.startswith("neural")]
-        has_neural = len(non_neural_srcs) < len(h.sources)
-        eff_extra_srcs = max(0.0, (len(non_neural_srcs) - 1) + (0.45 if (has_neural and non_neural_srcs) else 0.0))
-        h.fused_score = scores[h.norm_url] + s.multi_source_boost * eff_extra_srcs
+        contributions = votes[h.norm_url]
+        has_neural = "neural" in contributions
+        live_sources = len(contributions) - int(has_neural)
+        extra_sources = max(0, live_sources - 1) + (0.45 if has_neural and live_sources else 0.0)
+        h.extra["_index_rrf"] = sum(contributions.values())
+        h.fused_score = sum(contributions.values()) + s.multi_source_boost * extra_sources
         h.fused_score += _popularity_bonus(h)
         prof = authority_profile(h, pq)
         h.extra["authority_tier"] = prof.tier
@@ -198,9 +166,14 @@ def fuse_with_stats(
             ent_hits = sum(1 for e in pq.core_entities if e.lower() in blob)
             if ent_hits:
                 h.fused_score += 0.03 * (ent_hits / len(pq.core_entities))
-        # Heavily demote Chinese enterprise-directory scraper farms unless user explicitly wants corporate/工商 info
-        if not allow_corp and is_corp_directory_domain(h.url):
-            h.fused_score *= 0.25
+        if tech_terms:
+            kind = technical_source(h, pq, tech_terms)
+            if kind == "repo":
+                h.fused_score += s.tech_repo_root_bonus
+            elif kind:
+                h.fused_score += s.tech_official_doc_bonus
+        if query_years and not _matches_year(h, query_years):
+            h.fused_score *= s.year_mismatch_penalty
 
     merged.sort(key=lambda h: -h.fused_score)
     pre_filter = len(merged)
@@ -210,7 +183,7 @@ def fuse_with_stats(
     # Strict relevance precision gate (runs even in fast mode — drops completely unrelated noise!)
     filtered_irrelevant = 0
     if strict_filter and len(pq.search_query.strip()) >= 2:
-        cleaned, dropped_rel = filter_irrelevant_hits(merged, pq, strict=True)
+        cleaned, dropped_rel = filter_irrelevant_hits(merged, pq, strict=True, rescue_limit=limit)
         # Keep cleaned even if smaller than limit (precision > padding with garbage!)
         merged = cleaned
         filtered_irrelevant = dropped_rel
@@ -220,34 +193,30 @@ def fuse_with_stats(
     if dedup_canonical and len(merged) >= 2:
         merged, deduped_content = deduplicate_canonical(merged, pq)
 
-    # Diversity & enterprise-directory capping (unless explicit domain filter is active)
+    if want_images:
+        # A thumbnail alone cannot outrank a page matching more of the requested subject.
+        merged.sort(key=lambda h: (-float(h.extra.get("anchor_coverage", 0)), -h.final_score, -h.fused_score))
+
+    if strict_filter and any(h.extra.get("matched_clues") for h in merged):
+        merged.sort(key=lambda h: -len(h.extra.get("matched_clues") or ()))
+
+    conflicts = competing_titles(merged, pq.original)
+    if conflicts:
+        merged.sort(key=lambda h: h.url in conflicts)
+
+    # Give independent hosts a turn before backfilling repeated hosts.
     if not pq.include_domains:
         diverse: list[SearchHit] = []
         dom_counts: dict[str, int] = defaultdict(int)
-        corp_dir_count = 0
-        max_corp_dir = 4 if allow_corp else 1
         overflow: list[SearchHit] = []
         for h in merged:
             dom = url_domain(h.url)
-            is_corp = is_corp_directory_domain(dom)
-            if is_corp:
-                if corp_dir_count >= max_corp_dir:
-                    overflow.append(h)
-                    continue
-                corp_dir_count += 1
             if dom_counts[dom] >= 2:
                 overflow.append(h)
                 continue
             dom_counts[dom] += 1
             diverse.append(h)
-        # Only backfill non-corp overflow if we still don't have enough results
-        if len(diverse) < limit:
-            for h in overflow:
-                if len(diverse) >= limit:
-                    break
-                if not allow_corp and is_corp_directory_domain(h.url) and corp_dir_count >= 2:
-                    continue
-                diverse.append(h)
+        diverse.extend(overflow[:max(0, limit - len(diverse))])
         merged = diverse
 
     for i, h in enumerate(merged):
@@ -306,24 +275,17 @@ def apply_filters(
     out = []
     for h in hits:
         dom = url_domain(h.url)
-        if any(b in dom for b in _BAD_DOMAINS) or _BAD_URL_RE.search(h.url or ""):
-            continue
-        if _is_dict_spam(h, pq):
+        try:
+            check_url_static(h.url, allow_private=get_settings().fetch_allow_private_hosts)
+        except ValueError as error:
+            log.debug("discarded invalid result address: %s", error)
             continue
         if inc and not any(dom == d or dom.endswith("." + d) for d in inc):
             continue
         if exc and any(dom == d or dom.endswith("." + d) for d in exc):
             continue
-        if cat and cat != "general" and h.category and h.category != cat:
-            # Only hard-drop mismatched categories on strictly typed verticals so news/blog articles
-            # containing a person's bio or photo are NOT destroyed when category="image"/"people"/"social".
-            if cat in _HARD_FILTER_CATS:
-                if pq.explicit_category:
-                    if h.category != "general":
-                        continue
-                else:
-                    if cat in {"research paper", "github", "pdf", "video", "patent", "dataset"} and h.category != "general":
-                        continue
+        if (pq.explicit_category or category) and cat in _HARD_FILTER_CATS and h.category not in (None, "general", cat):
+            continue
         if (start or end) and h.published_date:
             pd = h.published_date
             if isinstance(pd, str):

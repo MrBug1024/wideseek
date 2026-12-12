@@ -224,19 +224,15 @@ class TelemetryASGIMiddleware:
         # Resolve user & key metadata
         api_key_id = key_rec.get("id") if isinstance(key_rec, dict) else None
         api_key_name = key_rec.get("name") if isinstance(key_rec, dict) else None
-        user_id = (
-            (sess_user.get("id") if isinstance(sess_user, dict) else None)
-            or (key_rec.get("user_id") if isinstance(key_rec, dict) else None)
-        )
-        member_name = sess_user.get("name") if isinstance(sess_user, dict) else None
-
-        # Also check session cookie if user wasn't resolved yet (e.g. Playground call with explicit API key)
-        if not user_id:
-            req_obj = Request(scope)
-            opt_user = get_current_user_optional(req_obj)
-            if opt_user:
-                user_id = opt_user.get("id")
-                member_name = opt_user.get("name")
+        # Match authentication precedence. An operator key has no personal owner,
+        # even when the browser also supplies a console session cookie.
+        if isinstance(key_rec, dict):
+            user_id = key_rec.get("user_id")
+            member_name = None
+        else:
+            owner = sess_user if isinstance(sess_user, dict) else get_current_user_optional(Request(scope))
+            user_id = owner.get("id") if owner else None
+            member_name = owner.get("name") if owner else None
 
         # Parse request payload
         req_payload: Any = None
@@ -614,8 +610,8 @@ async def console_overview(user: dict[str, Any] = Depends(require_user)):
     default_key = km.ensure_default_key(user["id"], name="Default")
     keys = km.list_keys(user_id=user["id"], active_only=True)
     db = ConsoleDB.get()
-    usage = db.query_usage()
-    recent = db.query_requests(window="30d", limit=5)
+    usage = db.query_usage(owner_id=user["id"])
+    recent = db.query_requests(owner_id=user["id"], window="30d", limit=5)
     return {
         "user": user,
         "default_key": default_key,
@@ -711,6 +707,7 @@ async def console_list_requests(
 ):
     db = ConsoleDB.get()
     res = db.query_requests(
+        owner_id=user["id"],
         window=window,
         endpoint=endpoint,
         source=source,
@@ -726,8 +723,8 @@ async def console_list_requests(
 
 
 @router.get("/api/console/requests/{request_id}")
-async def console_request_detail(request_id: str, _user: dict[str, Any] = Depends(require_user)):
-    detail = ConsoleDB.get().get_request_detail(request_id)
+async def console_request_detail(request_id: str, user: dict[str, Any] = Depends(require_user)):
+    detail = ConsoleDB.get().get_request_detail(request_id, owner_id=user["id"])
     if not detail:
         raise HTTPException(404, "Request log not found")
     return detail
@@ -746,6 +743,7 @@ async def console_usage(
     keys = ApiKeyManager.get().list_keys(user_id=user["id"], active_only=False)
     max_qps = max((int(k.get("qps_limit") or 10) for k in keys if k.get("active")), default=10)
     data = db.query_usage(
+        owner_id=user["id"],
         start_date=start_date,
         end_date=end_date,
         endpoint=endpoint,
@@ -753,12 +751,11 @@ async def console_usage(
         member_id=member_id,
         default_qps_limit=max_qps,
     )
-    members = db.list_members()
     return {
         **data,
         "filters": {
             "api_keys": [{"id": k["id"], "name": k["name"]} for k in keys],
-            "members": [{"id": m["id"], "name": m["name"] or m["username"]} for m in members],
+            "members": [{"id": user["id"], "name": user["name"] or user["username"]}],
         },
     }
 
@@ -777,6 +774,7 @@ async def console_usage_export_csv(
     keys = ApiKeyManager.get().list_keys(user_id=user["id"], active_only=False)
     max_qps = max((int(k.get("qps_limit") or 10) for k in keys if k.get("active")), default=10)
     data = db.query_usage(
+        owner_id=user["id"],
         start_date=start_date,
         end_date=end_date,
         endpoint=endpoint,
@@ -818,7 +816,7 @@ async def console_usage_export_csv(
 async def console_team_info(request: Request, user: dict[str, Any] = Depends(require_user)):
     s = get_settings()
     db = ConsoleDB.get()
-    members = db.list_members()
+    members = db.list_members(team_id=user["team_id"])
     return {
         "team": {
             "id": user["team_id"],

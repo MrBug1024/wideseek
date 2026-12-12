@@ -29,31 +29,12 @@ from .scholar import OpenAlexProvider, SemanticScholarProvider
 from .searxng import SearxngProvider
 from .tech import CsdnProvider, GoogleNewsProvider, StackExchangeProvider
 from .toutiao import ToutiaoProvider
+from .wechat import WechatArticlesProvider
 from .wikipedia import WikipediaProvider
 
-_NEWS_SIGNAL_RE = re.compile(
-    r"(最新|新闻|头条|资讯|发布|上市|财报|融资|评测|实测|宣布|事件|动态|热点|今日|今天|本周|刚刚|昨天|曝光|回应|"
-    r"\b(news|latest|breaking|announced|announce|release|released|launch|launched|update|today|yesterday|this week|2025|2026)\b)",
-    re.I,
-)
-_AI_ML_SIGNAL_RE = re.compile(
-    r"(大模型|语言模型|多模态|模型权重|微调|量化|数据集|推理引擎|推理框架|向量|嵌入|扩散模型|"
-    r"\b(llm|model|models|weights|checkpoint|transformer|diffusion|lora|gguf|vllm|sglang|qwen|llama|deepseek|"
-    r"mistral|gemma|huggingface|hf|embedding|rerank|dataset|benchmark|bert|clip|whisper|pytorch)\b)",
-    re.I,
-)
-_ZH_DEBUG_TUTORIAL_RE = re.compile(r"(报错|异常|错误|解决|教程|入门|配置|安装|怎么用|使用方法|踩坑|实战|示例)")
-_NON_WIKI_QUERY_RE = re.compile(
-    r"(报错|异常|怎么解决|如何安装|配置|招聘|求职|薪资|价格|多少钱|照片|头像|最新消息|评测|"
-    r"有限公司|有限责任公司|股份有限公司|工商|企查查|天眼查|爱企查|法定代表人|注册资本|统一社会信用代码|"
-    r"\b(error|exception|traceback|install|fix|debug|hiring|job|salary|price|photo|tutorial|vs|co\.?\s*ltd)\b|https?://)",
-    re.I,
-)
-_PINYIN_CN_CORP_RE = re.compile(
-    r"\b(?:co\.?\s*ltd|limited)\b.*\b(?:guiyang|guizhou|beijing|shanghai|shenzhen|guangzhou|hangzhou|chengdu|chongqing)\b|"
-    r"\b(?:guiyang|guizhou|beijing|shanghai|shenzhen|guangzhou|hangzhou|chengdu|chongqing)\b.*\b(?:co\.?\s*ltd|commercial management|office commercial)\b",
-    re.I,
-)
+# These publisher indexes supplement the web only for an explicit source scope.
+_PUBLISHER_INDEXES = {WechatArticlesProvider.name: WechatArticlesProvider}
+PUBLISHER_SCOPE_HELP = ", ".join(f"{p.label}: {p.publisher}" for p in _PUBLISHER_INDEXES.values())
 
 # Domain-to-provider map for fast scoped routing when include_domains is set
 _DOMAIN_PROVIDER_MAP: list[tuple[str, str]] = [
@@ -101,6 +82,10 @@ class Registry:
         p: SearchProvider | None = None
         if name == "searxng":
             p = SearxngProvider(s.searxng_url, s.searxng_categories, s.searxng_timeout, s.searxng_page_size)
+        elif name in _PUBLISHER_INDEXES:
+            if not s.providers.get("searxng") or not s.searxng_enabled:
+                return None
+            p = _PUBLISHER_INDEXES[name](s.searxng_url, min(s.provider_timeout, s.searxng_timeout))
         elif name == "toutiao":
             p = ToutiaoProvider(s.provider_timeout)
         elif name == "seznam":
@@ -163,22 +148,25 @@ class Registry:
         zero blind shotgunning of unrelated verticals."""
         s = get_settings()
         out: list[SearchProvider] = []
-        q_full = f"{pq.original or ''} {pq.search_query or ''}"
+        from ..lexicon import topic_scores
+
+        profile = dict(topic_scores(pq.search_query))
         has_cjk = bool(re.search(r"[\u4e00-\u9fff]", pq.search_query or ""))
 
         # 1. Domain-scoped fast path: only dispatch providers that can serve the requested domains
         if pq.include_domains:
             wanted_domains = {"searxng", "neural"}
+            wanted_domains.update(name for name, index in _PUBLISHER_INDEXES.items() if index.in_scope(pq))
             doms = [d.lower().removeprefix("www.") for d in pq.include_domains]
-            matched_direct = False
             for d in doms:
-                for suffix, pname in _DOMAIN_PROVIDER_MAP:
-                    if d == suffix or d.endswith("." + suffix):
-                        wanted_domains.add(pname)
-                        matched_direct = True
-            # Include toutiao only for CJK queries on non-English-only specialty domains
-            if has_cjk and not matched_direct:
-                wanted_domains.add("toutiao")
+                direct = {name for suffix, name in _DOMAIN_PROVIDER_MAP
+                          if (d == suffix or d.endswith("." + suffix)) and s.providers.get(name)}
+                wanted_domains.update(direct)
+                if not direct:
+                    if has_cjk:
+                        wanted_domains.add("toutiao")
+                    if SeznamProvider.query_for(pq):
+                        wanted_domains.add(SeznamProvider.name)
             for name in s.providers:
                 if name in wanted_domains:
                     p = self._build(name)
@@ -186,21 +174,13 @@ class Registry:
                         out.append(p)
             return out
 
-        # 2. Smart open-web backbone (never blindly hit unrelated regional/news engines)
-        wanted: set[str] = {"searxng", "neural"}
-        is_pure_specialty = pq.intent in ("academic", "medical", "dataset") or pq.category in (
-            "research paper",
-            "medical",
-            "dataset",
-        )
+        # General web indexes are complementary even for a strongly inferred
+        # topic. An academic work or public profile can live on any web host.
+        wanted = {"searxng", "neural"}
         if has_cjk:
-            # Domestic Chinese web index for CJK queries (skip on pure academic/medical/dataset/official-docs)
-            if not is_pure_specialty and pq.category != "documentation":
-                wanted.add("toutiao")
-        else:
-            # Global English web complement (skip on pure academic/medical/image-only or transliterated Chinese SME names)
-            if not is_pure_specialty and pq.category != "image" and not _PINYIN_CN_CORP_RE.search(q_full):
-                wanted.add("seznam")
+            wanted.add("toutiao")
+        if s.providers.get(SeznamProvider.name) and SeznamProvider.query_for(pq):
+            wanted.add(SeznamProvider.name)
 
         # 3. Targeted news routing: ONLY when news/freshness/event signals are present
         wants_news = (
@@ -208,7 +188,6 @@ class Registry:
             or pq.category in ("news", "finance")
             or "news" in (pq.verticals or [])
             or pq.start_date is not None
-            or bool(_NEWS_SIGNAL_RE.search(q_full))
         )
         if wants_news and pq.category not in ("research paper", "documentation", "image"):
             wanted.add("google_news")
@@ -222,35 +201,26 @@ class Registry:
             if pq.want_repos or pq.category == "github" or pq.intent == "code":
                 wanted.add("github")
             wanted.add("stackoverflow")
-            if re.search(r"(error|exception|bug|issue|fix|traceback|pep|rfc|报错|异常|踩坑|不兼容|失败)", q_full, re.I):
-                wanted.add("github_issues")
-            if pq.want_repos or re.search(r"\b(pip|pypi|npm|crate|crates|cargo|sdk|package|library|install)\b|安装|包|库", q_full, re.I):
-                wanted.add("packages")
-            if _AI_ML_SIGNAL_RE.search(q_full):
+            wanted.update({"packages", "github_issues"})
+            if profile.get("provider:huggingface", 0) > max((v for k, v in profile.items() if not k.startswith("provider:")), default=0):
                 wanted.add("huggingface")
             if has_cjk and pq.category != "github":
-                wanted.add("juejin")
-                if _ZH_DEBUG_TUTORIAL_RE.search(q_full):
-                    wanted.add("csdn")
+                wanted.update({"juejin", "csdn"})
 
         if "docs" in verticals or pq.category == "documentation":
             wanted.add("stackoverflow")
-            if re.search(r"\b(pep|rfc|issue|bug|error)\b", q_full, re.I):
-                wanted.add("github_issues")
-            if pq.want_repos or _AI_ML_SIGNAL_RE.search(q_full):
+            if pq.want_repos:
                 wanted.add("github")
             if has_cjk:
                 wanted.add("juejin")
-                if _ZH_DEBUG_TUTORIAL_RE.search(q_full):
-                    wanted.add("csdn")
 
-        if pq.category == "pdf" or re.search(r"(白皮书|历史档案|\b(?:whitepaper|archive\.org|wayback)\b)", q_full, re.I):
+        if pq.category == "pdf":
             wanted.add("archive_org")
 
         if "social" in verticals or pq.category == "social":
             if not has_cjk or pq.intent not in ("people", "company", "jobs", "images", "legal", "government", "travel"):
                 wanted.add("hackernews")
-            if has_cjk or re.search(r"\b(v2ex|zhihu|chinese)\b", q_full, re.I):
+            if has_cjk:
                 wanted.add("v2ex")
 
         if "images" in verticals or pq.category == "image":
@@ -268,7 +238,7 @@ class Registry:
             pq.category in ("general", None)
             and pq.intent in ("web", "people", "company", "education")
             and len(pq.search_query or "") <= 42
-            and not _NON_WIKI_QUERY_RE.search(q_full)
+            and not has_cjk
         ):
             wanted.add("wikipedia")
 
@@ -281,6 +251,12 @@ class Registry:
                 if p:
                     out.append(p)
         return out
+
+    def scoped_or_technical_fallback(self, pq: ParsedQuery) -> SearchProvider | None:
+        """Complement a failed mixed-script lookup without delaying healthy first-pass results."""
+        if re.search(r"[\u4e00-\u9fff]", pq.search_query) and SeznamProvider.query_for(pq):
+            return self._build(SeznamProvider.name)
+        return None
 
     def describe(self) -> list[dict]:
         return [p.describe() for p in self.all()]

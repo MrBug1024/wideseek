@@ -93,3 +93,19 @@ async def test_agent_remembers_unreadable_domains(monkeypatch):
     tool_msgs_hint = [e for e in results if "反爬" in (e.get("summary") or "") or "无法读取" in (e.get("summary") or "")]
     assert len(tool_msgs_hint) == 2
     reset_settings()
+
+
+async def test_model_can_identify_a_social_turn_independent_of_language(monkeypatch):
+    _setup_llm_env(monkeypatch)
+    from wideseek.agent.chat import SearchAgent
+    from wideseek.llm.client import LLMClient
+
+    async def social(self, messages, tools, **kwargs):
+        assert any(tool["function"]["name"] == "conversational_reply" for tool in tools)
+        return {"content": "", "tool_calls": [{"id": "s", "name": "conversational_reply",
+                                              "arguments": {"reply": "¡Buenas tardes!"}}]}
+
+    monkeypatch.setattr(LLMClient, "chat_with_tools", social)
+    events = [e async for e in SearchAgent().stream_turn([{"role": "user", "content": "¡Qué gusto verte!"}])]
+    assert "".join(e["text"] for e in events if e["type"] == "token") == "¡Buenas tardes!"
+    assert not any(e["type"] == "step_result" for e in events)

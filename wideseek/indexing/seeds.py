@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
-import yaml  # type: ignore[import-untyped]
+import yaml
 
 from ..config import PROJECT_ROOT
 from ..http import fetch_json

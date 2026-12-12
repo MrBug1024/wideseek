@@ -201,11 +201,13 @@ async def safe_get(
     headers: dict | None = None,
     max_redirects: int = MAX_REDIRECTS,
     first_hop_validated: bool = False,
+    follow_redirects: bool = True,
 ) -> httpx.Response:
     """GET ``url`` with per-hop SSRF validation and one overall deadline.
 
     ``first_hop_validated`` lets callers that already ran :func:`ensure_public_url` skip a
-    duplicate DNS lookup for the first hop; redirect targets are always validated.
+    duplicate DNS lookup for the first hop. Each followed redirect target is validated.
+    With ``follow_redirects=False`` the checked first response is returned to the caller.
     """
     current = url
     deadline = None if timeout is None else time.monotonic() + float(timeout)
@@ -220,7 +222,7 @@ async def safe_get(
             kwargs["timeout"] = remaining
         response = await client.get(current, **kwargs)
         location = response.headers.get("location")
-        if response.status_code in REDIRECT_STATUSES and location:
+        if follow_redirects and response.status_code in REDIRECT_STATUSES and location:
             target = urljoin(str(response.url), location)
             await response.aclose()
             if len(target) > MAX_URL_LENGTH:

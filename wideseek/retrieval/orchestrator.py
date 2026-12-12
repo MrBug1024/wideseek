@@ -7,7 +7,7 @@ import asyncio
 import hashlib
 import logging
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from typing import Any
 from urllib.parse import urlsplit
@@ -16,16 +16,18 @@ from ..cache import cache_get, cache_set
 from ..config import get_settings
 from ..extraction.extractor import Extracted, extract_page
 from ..extraction.fetcher import _CHALLENGE_GUARD_RE, fetch_many, fetch_one, fetch_rendered_dom, looks_like_spa_shell
-from ..keywords import tokenize_for_match
-from ..models import ParsedQuery, SearchHit, guess_category
+from ..keywords import extract_keywords, tokenize_for_match
+from ..media import image_labels, merge_media, ranked_images
+from ..models import ParsedQuery, SearchHit, guess_category, source_engine
 from ..providers.registry import Registry
 from ..utils import normalize_url, parse_date, to_iso, truncate_chars, url_domain
 from .deep_dig import discover_verified_clues
-from .fusion import fuse_with_stats
-from .intent_guard import build_intent
-from .quality import deduplicate_canonical, filter_irrelevant_hits
+from .fusion import apply_filters, fuse_with_stats
+from .intent_guard import build_intent, requested_image_names
+from .quality import apply_rerank_floor, deduplicate_canonical, filter_irrelevant_hits
 from .query_understanding import QueryUnderstanding
 from .rerank import make_highlights, rerank, with_highlights
+from .subject import LookupSubject, lookup_subject
 
 log = logging.getLogger("wideseek.orchestrator")
 
@@ -43,6 +45,8 @@ class SearchRequest:
     text_max_chars: int | None = None
     highlights: bool = True
     highlight_max_chars: int | None = None
+    highlight_query: str | None = None
+    highlight_items: int = 3
     include_media: bool = True
     include_links: bool = True
     subpages: int = 0
@@ -72,6 +76,9 @@ class SearchRequest:
                 self.include_text,
                 self.text_max_chars,
                 self.highlights,
+                self.highlight_max_chars,
+                self.highlight_query,
+                self.highlight_items,
                 self.include_media,
                 self.include_links,
                 self.subpages,
@@ -87,7 +94,7 @@ class SearchRequest:
                 self.livecrawl,
             )
         )
-        return "search:v7:" + hashlib.md5(raw.encode("utf-8")).hexdigest()
+        return "search:v17:" + hashlib.md5(raw.encode("utf-8")).hexdigest()
 
 
 @dataclass
@@ -104,6 +111,7 @@ class SearchResponse:
     deduped_count: int = 0
     filtered_noise_count: int = 0
     deep_trace: list[dict] = field(default_factory=list)
+    manual_search_links: list[dict[str, str]] = field(default_factory=list)
     cached: bool = False
     cached_latency_ms: int | None = None  # original run latency, kept when this response is a cache hit
 
@@ -152,7 +160,7 @@ class Orchestrator:
         qu_llm = False if req.skip_qu_llm else req.use_llm
         pq = await self.qu.understand(req.query, category=req.category, use_llm=qu_llm, language=req.language)
         if req.include_domains:
-            pq.include_domains = list(dict.fromkeys(pq.include_domains + [d.lower() for d in req.include_domains]))
+            pq.include_domains = list(dict.fromkeys(d.strip().lower() for d in req.include_domains))
         if req.exclude_domains:
             pq.exclude_domains = list(dict.fromkeys(pq.exclude_domains + [d.lower() for d in req.exclude_domains]))
         if req.start_published_date:
@@ -175,58 +183,71 @@ class Orchestrator:
         if mode in ("neural", "keyword") or req.pageno > 1:
             per_provider = max(per_provider, 15 * req.pageno)
         lists = await self._gather(providers, pq, per_provider, req.pageno)
-        # If an over-constrained multi-keyword query returned 0 hits, relax once to core entity / shorter terms
-        if not any(lists.values()) and mode != "fast" and not (req.include_domains or req.exclude_domains):
-            relaxed_q = None
-            if pq.core_entities:
-                cand = " ".join(pq.core_entities[:2]).strip()
-                if cand and cand.lower() != pq.search_query.lower():
-                    relaxed_q = cand
-                elif pq.core_entities[0].lower() != pq.search_query.lower():
-                    relaxed_q = pq.core_entities[0]
-            if not relaxed_q:
-                parts = pq.search_query.split()
-                if len(parts) >= 3:
-                    relaxed_q = " ".join(parts[:2])
-            if relaxed_q:
-                log.info("0 hits for %r; relaxing retrieval query to %r", pq.search_query, relaxed_q)
-                relaxed_pq = ParsedQuery(
-                    original=pq.original,
-                    search_query=relaxed_q,
-                    neural_queries=[relaxed_q] + list(pq.neural_queries or []),
-                    category=pq.category,
-                    explicit_category=pq.explicit_category,
-                    lang=pq.lang,
-                    verticals=pq.verticals,
-                    intent=pq.intent,
-                    core_entities=pq.core_entities,
-                )
-                lists = await self._gather(providers, relaxed_pq, per_provider, req.pageno)
         timings["retrieve"] = int((time.time() - t) * 1000)
         providers_used = [n for n, rows in lists.items() if rows]
         raw_total = sum(len(rows) for rows in lists.values())
 
-        # 3. fusion + canonical content dedup + strict noise gate -----------------------
+        # 3. Fusion, scoped filtering and at most one recall retry. A provider can
+        # return many off-domain or wrong-category hits and still provide zero usable hits.
+        def fuse_pool(pool: dict[str, list[SearchHit]]) -> tuple[list[SearchHit], dict[str, int]]:
+            return fuse_with_stats(
+                pool, pq, limit=max(s.rerank_candidates, req.num_results * 2),
+                dedup_canonical=req.dedup_canonical, strict_filter=req.strict_filter,
+            )
+
         t = time.time()
-        candidates, fuse_stats = fuse_with_stats(
-            lists,
-            pq,
-            limit=max(s.rerank_candidates, req.num_results * 2),
-            dedup_canonical=req.dedup_canonical,
-            strict_filter=req.strict_filter,
-        )
+        lookup_pools = [lists]
+        candidates, fuse_stats = fuse_pool(lists)
         deduped_count = fuse_stats["deduped_count"]
         filtered_noise_count = fuse_stats["filtered_noise_count"]
-        explicit_domains = bool(req.include_domains or req.exclude_domains)
-        if not candidates and not explicit_domains and not req.strict_filter:
-            candidates, _ = fuse_with_stats(
-                lists,
-                ParsedQuery(original=pq.original, search_query=pq.search_query, neural_queries=pq.neural_queries),
-                limit=req.num_results * 2,
-                dedup_canonical=req.dedup_canonical,
-                strict_filter=False,
-            )
+        subject = lookup_subject(pq.original)
+        missing_context = bool(subject and subject.clues and candidates and not any(h.extra.get("matched_clues") for h in candidates))
+        image_names = requested_image_names(build_intent(pq.original)) if pq.category == "image" or "images" in pq.verticals else set()
+        image_lookup = len(image_names) >= 2
+        missing_images = image_lookup and not any(image_labels(im, h.url) for h in candidates for im in (h.media or {}).get("images", []))
+        if (not candidates or missing_context or missing_images) and mode != "fast":
+            relaxed_q: str | None
+            if image_lookup:
+                relaxed_q = " ".join(sorted(image_names, key=lambda name: (pq.original.casefold().find(name.casefold()), name)))
+            else:
+                relaxed_q = f"{subject.value} {subject.clues[0]}" if missing_context and subject else self._shorter_query(pq)
+            if relaxed_q and relaxed_q.casefold() == pq.search_query.casefold():
+                relaxed_q = None
+            complement = self.registry.scoped_or_technical_fallback(pq) if mode != "neural" else None
+            extra = [complement] if complement and complement not in providers else []
+            if relaxed_q or extra:
+                q = relaxed_q or pq.search_query
+                relaxed_pq = replace(pq, search_query=q, literal_web_query=None, neural_queries=[q, *pq.neural_queries])
+                retry_providers = (providers if relaxed_q else []) + extra
+                retry_start = time.time()
+                lists = await self._gather(retry_providers, relaxed_pq, per_provider, req.pageno)
+                lookup_pools.append(lists)
+                retry_time = time.time() - retry_start
+                timings["retrieve"] += int(retry_time * 1000)
+                t += retry_time
+                if missing_context or missing_images:
+                    # Re-score the combined pool. Keep viable bylines even when the
+                    # additional relation query fails to corroborate a namesake.
+                    lists = {**lookup_pools[0], **{f"{src}@context": rows for src, rows in lists.items()}}
+                    candidates, retry_stats = fuse_pool(lists)
+                    deduped_count = retry_stats["deduped_count"]
+                    filtered_noise_count = retry_stats["filtered_noise_count"]
+                else:
+                    candidates, retry_stats = fuse_pool(lists)
+                    deduped_count += retry_stats["deduped_count"]
+                    filtered_noise_count += retry_stats["filtered_noise_count"]
+                providers_used = list(dict.fromkeys(providers_used + [n for n, rows in lookup_pools[-1].items() if rows]))
+                raw_total += sum(len(rows) for rows in lookup_pools[-1].values())
         timings["fuse"] = int((time.time() - t) * 1000)
+        livecrawl = req.livecrawl or s.livecrawl_default
+        if (not candidates and (subject or image_lookup) and req.strict_filter and mode in ("auto", "keyword")
+                and req.pageno == 1 and livecrawl != "never"):
+            t_probe = time.monotonic()
+            verified = await self._verify_lookup_leads(lookup_pools, pq, subject)
+            if verified:
+                candidates, _ = fuse_pool({"verified_page": verified})
+                filtered_noise_count = max(0, filtered_noise_count - len(candidates))
+            timings["verify_subject"] = int((time.monotonic() - t_probe) * 1000)
         total_candidates = max(raw_total, len(candidates))
         head = candidates[: req.num_results * 2]
 
@@ -234,7 +255,6 @@ class Orchestrator:
 
         # 4. live crawl / enrichment (text + media + citation/subpage links) --------------
         t = time.time()
-        livecrawl = req.livecrawl or s.livecrawl_default
         want_enrich = req.include_text or req.subpages > 0 or mode not in ("fast",)
         need_fetch = []
         if livecrawl != "never" and want_enrich:
@@ -250,12 +270,15 @@ class Orchestrator:
                     need_fetch.append(h)
         if need_fetch:
             await self._enrich(need_fetch)
+        allowed = apply_filters(head, pq)
+        filtered_noise_count += len(head) - len(allowed)
+        head = allowed
         for h in head:
             if h.text:
                 h.snippet = h.snippet or h.text[: s.highlight_max_chars]
         # Post-enrichment full-body relevance re-verification & canonical dedup
         if req.strict_filter and need_fetch and head:
-            head, post_body_noise = filter_irrelevant_hits(head, pq, strict=True)
+            head, post_body_noise = filter_irrelevant_hits(head, pq, strict=True, rescue_limit=req.num_results)
             filtered_noise_count += post_body_noise
         if req.dedup_canonical and need_fetch and len(head) >= 2:
             head, body_dups = deduplicate_canonical(head, pq)
@@ -271,7 +294,7 @@ class Orchestrator:
             mode == "auto"
             and req.pageno == 1
             and livecrawl != "never"
-            and not (req.include_domains or req.exclude_domains)
+            and not (pq.include_domains or pq.exclude_domains)
         ):
             orig_intent = build_intent(pq.original)
             clues = discover_verified_clues(pq, head, orig_intent, max_queries=1, max_links=2)
@@ -285,29 +308,12 @@ class Orchestrator:
                 fq_list = clues.followup_queries[:1]
                 drill_list = [lk["url"] for lk in clues.buried_links[:2] if lk.get("url")]
                 for fq in fq_list:
-                    sub_pq = ParsedQuery(
-                        original=pq.original,
-                        search_query=fq,
-                        neural_queries=[fq],
-                        category=pq.category,
-                        explicit_category=pq.explicit_category,
-                        lang=pq.lang,
-                        start_date=pq.start_date,
-                        end_date=pq.end_date,
-                        verticals=pq.verticals,
-                        intent=pq.intent,
-                        core_entities=pq.core_entities,
-                        want_repos=pq.want_repos,
-                    )
-                    dig_provs = self.registry.for_query(sub_pq)
-                    # Keep micro-dig blazing fast: core web/local sources + domain-matched structured sources
-                    _fast_dig_allow = {"searxng", "toutiao", "seznam", "neural"}
-                    if any(v in (pq.verticals or []) for v in ("code", "docs", "academic")):
-                        _fast_dig_allow |= {"github", "github_issues", "juejin", "packages", "arxiv", "crossref", "wikipedia"}
-                    focused_dig = [p for p in dig_provs if getattr(p, "name", "") in _fast_dig_allow] or dig_provs[:4]
-                    dig_tasks.append(self._gather(focused_dig, sub_pq, min(per_provider, 8), 1))
+                    sub_pq = replace(pq, search_query=fq, literal_web_query=None, neural_queries=[fq])
+                    # Use the same eligible indexes as a direct lookup. The query count,
+                    # page size and gather deadline bound this additional round.
+                    dig_tasks.append(self._gather(self.registry.for_query(sub_pq), sub_pq, min(per_provider, 8), 1))
                 if drill_list:
-                    dig_tasks.append(fetch_many(drill_list, timeout=2.0, respect_robots=None))
+                    dig_tasks.append(self._read_citations(drill_list, pq.original, timeout=2.0, score=0.88))
                 dig_res = await asyncio.gather(*dig_tasks, return_exceptions=True)
 
                 extra_lists: dict[str, list[SearchHit]] = {}
@@ -317,35 +323,8 @@ class Orchestrator:
                         for src, rows in rd.items():
                             extra_lists[f"{src}@dig_{idx_fq}"] = rows
                 drilled_hits: list[SearchHit] = []
-                if drill_list:
-                    fps = dig_res[-1]
-                    if isinstance(fps, list):
-                        ok_pairs = [(u_c, fp) for u_c, fp in zip(drill_list, fps, strict=True) if fp.ok]
-                        exs = await asyncio.gather(*(asyncio.to_thread(extract_page, fp) for _, fp in ok_pairs))
-                        for (u_c, fp), ex in zip(ok_pairs, exs, strict=True):
-                            if not ex.ok:
-                                continue
-                            fu = fp.final_url or u_c
-                            drilled_hits.append(
-                                SearchHit(
-                                    url=fu,
-                                    title=ex.title or fu,
-                                    snippet=truncate_chars(ex.description or ex.text, 340),
-                                    source="deep_citation",
-                                    sources=["deep_citation"],
-                                    score=0.88,
-                                    fused_score=0.055,
-                                    published_date=parse_date(ex.published_date) if ex.published_date else None,
-                                    category=guess_category(fu, ex.title, ex.text[:300]),
-                                    lang=ex.lang,
-                                    author=ex.author,
-                                    text=ex.text,
-                                    media=ex.compact_media(),
-                                    links=ex.compact_links(max_citations=8, max_subpages=8),
-                                    outline=ex.outline[:16],
-                                    extra={"deep_hop": 2},
-                                )
-                            )
+                if drill_list and isinstance(dig_res[-1], list):
+                    drilled_hits = dig_res[-1]
                 if drilled_hits:
                     extra_lists["deep_citation"] = drilled_hits
 
@@ -354,22 +333,7 @@ class Orchestrator:
                     merged_lists = {**lists, **extra_lists}
                     providers_used = list(dict.fromkeys(src.split("@")[0] for src, rows in merged_lists.items() if rows))
                     total_candidates = sum(len(v) for v in merged_lists.values())
-                    pq_dig = ParsedQuery(
-                        original=pq.original,
-                        search_query=pq.search_query,
-                        neural_queries=list(dict.fromkeys(list(pq.neural_queries or []) + fq_list)),
-                        category=pq.category,
-                        explicit_category=pq.explicit_category,
-                        lang=pq.lang,
-                        start_date=pq.start_date,
-                        end_date=pq.end_date,
-                        include_domains=pq.include_domains,
-                        exclude_domains=pq.exclude_domains,
-                        verticals=pq.verticals,
-                        intent=pq.intent,
-                        core_entities=pq.core_entities,
-                        want_repos=pq.want_repos,
-                    )
+                    pq_dig = replace(pq, neural_queries=list(dict.fromkeys([*pq.neural_queries, *fq_list])))
                     new_cands, dig_stats = fuse_with_stats(
                         merged_lists,
                         pq_dig,
@@ -388,6 +352,9 @@ class Orchestrator:
                     ][:2]
                     if need_dig_en:
                         await self._enrich(need_dig_en, timeout=1.1)
+                    allowed = apply_filters(new_cands, pq)
+                    filtered_noise_count += len(new_cands) - len(allowed)
+                    new_cands = allowed
                     if req.strict_filter and new_cands:
                         new_cands, dig_post_noise = filter_irrelevant_hits(new_cands, pq, strict=True)
                         filtered_noise_count += dig_post_noise
@@ -411,7 +378,7 @@ class Orchestrator:
         llm_filtered = False
         if req.rerank and mode != "fast" and head:
             head = await rerank(
-                pq.search_query,
+                pq.original,
                 head,
                 llm=req.use_llm if req.use_llm is not None else True,
                 pq=pq,
@@ -430,13 +397,15 @@ class Orchestrator:
             elif req.strict_filter:
                 # Timeout-proof lexical precision floor if LLM rerank was unavailable/timed out
                 pre_n = len(head)
-                head = [h for h in head if (h.rerank_score is None or h.rerank_score >= 0.22)]
+                head = apply_rerank_floor(head)
                 filtered_noise_count += pre_n - len(head)
         timings["rerank"] = int((time.time() - t) * 1000)
 
         # 6. optional subpage drill-down on top hits ---------------------------------------
+        if any(h.extra.get("matched_clues") for h in head):
+            head.sort(key=lambda h: -len(h.extra.get("matched_clues") or ()))
         final_hits = head[: req.num_results]
-        if req.subpages > 0 and final_hits:
+        if livecrawl != "never" and req.subpages > 0 and final_hits:
             t_sub = time.time()
             target_q = req.subpage_target or pq.search_query
             await asyncio.gather(
@@ -449,14 +418,15 @@ class Orchestrator:
 
         # 7. highlights + response ----------------------------------------------------------
         if req.highlights:
-            with_highlights(pq.search_query, final_hits, req.highlight_max_chars)
+            with_highlights(req.highlight_query or req.query, final_hits, req.highlight_max_chars, req.highlight_items)
         results = [self._to_dict(h, req, pq) for h in final_hits]
         if not results and not llm_filtered and not req.strict_filter:
-            results = [self._to_dict(h, req, pq) for h in candidates[: req.num_results]]
+            results = [self._to_dict(h, req, pq) for h in apply_filters(candidates, pq)[: req.num_results]]
         search_type = "neural" if mode == "neural" else ("keyword" if mode == "keyword" else "blend")
         resp = SearchResponse(
             query=req.query,
             results=results,
+            manual_search_links=[] if results else [link for p in providers if (link := p.manual_search_link(pq))],
             request_id=key[-16:],
             resolved_query=self._resolved(pq) if (req.debug or pq.used_llm) else None,
             search_type=search_type,
@@ -477,14 +447,14 @@ class Orchestrator:
             cache_set(key, {k: v for k, v in resp.__dict__.items() if k != "cached"}, s.cache_ttl_search)
 
         # 8. background indexing (data flywheel — only index verified high-signal hits!)
-        if mode != "neural" and final_hits:
+        if livecrawl != "never" and s.index_on_search and mode != "neural" and final_hits:
             try:
                 from ..indexing.pipeline import IndexingPipeline
 
                 indexable = [
                     h
                     for h in final_hits[: s.enrich_top_k]
-                    if h.extra.get("llm_grade", 2) >= 2 and h.final_score >= 0.35
+                    if not h.extra.get("low_confidence") and h.extra.get("llm_grade", 2) >= 2 and h.final_score >= 0.35
                 ]
                 if indexable:
                     IndexingPipeline.get().enqueue_background(indexable, source="search")
@@ -504,6 +474,19 @@ class Orchestrator:
         )
         return resp
 
+    @staticmethod
+    def _shorter_query(pq: ParsedQuery) -> str | None:
+        subject = lookup_subject(pq.original)
+        if subject:
+            return subject.value if subject.value.casefold() != pq.search_query.casefold() else None
+        alternatives = [" ".join(pq.core_entities[:2]), *pq.core_entities[:1]]
+        words = pq.search_query.split()
+        if len(words) > 2:
+            alternatives.append(" ".join(words[:2]))
+        elif len(words) == 1:
+            alternatives.append(" ".join(extract_keywords(pq.search_query, 2)))
+        return next((q for q in alternatives if q and q.casefold() != pq.search_query.casefold()), None)
+
     async def _deep_search(self, req: SearchRequest, key: str, t0: float) -> SearchResponse:
         """Multi-hop Deep Search ('搜得深'): query decomposition -> Hop-1 parallel retrieval &
         enrichment -> adaptive Hop-2 lead discovery (follow-up queries + deeply linked primary
@@ -511,12 +494,14 @@ class Orchestrator:
         s = get_settings()
         timings: dict[str, int] = {}
         deep_trace: list[dict[str, Any]] = []
+        livecrawl = req.livecrawl or s.livecrawl_default
 
         # 1. Query understanding + sub-query planning -----------------------------------
         t = time.time()
-        pq = await self.qu.understand(req.query, category=req.category, use_llm=True, language=req.language)
+        allow_llm = req.use_llm is not False
+        pq = await self.qu.understand(req.query, category=req.category, use_llm=allow_llm and not req.skip_qu_llm, language=req.language)
         if req.include_domains:
-            pq.include_domains = list(dict.fromkeys(pq.include_domains + [d.lower() for d in req.include_domains]))
+            pq.include_domains = list(dict.fromkeys(d.strip().lower() for d in req.include_domains))
         if req.exclude_domains:
             pq.exclude_domains = list(dict.fromkeys(pq.exclude_domains + [d.lower() for d in req.exclude_domains]))
         if req.start_published_date:
@@ -547,27 +532,15 @@ class Orchestrator:
         providers = self.registry.for_query(pq)
         per_provider = max(req.num_results + 4, s.vertical_results_per_provider)
 
-        async def _run_subq(sub_q: str) -> dict[str, list[SearchHit]]:
-            sub_pq = ParsedQuery(
-                original=pq.original,
-                search_query=sub_q,
-                neural_queries=[sub_q],
-                category=pq.category,
-                explicit_category=pq.explicit_category,
-                lang=pq.lang,
-                start_date=pq.start_date,
-                end_date=pq.end_date,
-                include_domains=pq.include_domains,
-                exclude_domains=pq.exclude_domains,
-                verticals=pq.verticals,
-                intent=pq.intent,
-                core_entities=pq.core_entities,
-                want_repos=pq.want_repos,
+        async def _run_subq(sub_q: str, *, first_pass: bool = False) -> dict[str, list[SearchHit]]:
+            sub_pq = replace(
+                pq, search_query=sub_q, neural_queries=[sub_q],
+                literal_web_query=pq.literal_web_query if first_pass else None,
             )
             sub_provs = self.registry.for_query(sub_pq) if sub_q != pq.search_query else providers
             return await self._gather(sub_provs, sub_pq, per_provider, req.pageno)
 
-        hop1_dicts = await asyncio.gather(*(_run_subq(q) for q in hop1_queries))
+        hop1_dicts = await asyncio.gather(*(_run_subq(q, first_pass=i == 0) for i, q in enumerate(hop1_queries)))
         combined_lists: dict[str, list[SearchHit]] = {}
         for idx, d in enumerate(hop1_dicts):
             tag = "" if idx == 0 else f"@hop1_{idx}"
@@ -589,15 +562,18 @@ class Orchestrator:
         raw_total = sum(len(v) for v in combined_lists.values())
         await self._mark_indexed(hop1_hits[:10])
         need_h1 = [h for h in hop1_hits[:6] if h.text is None]
-        if need_h1:
+        if livecrawl != "never" and need_h1:
             await self._enrich(need_h1, timeout=4.5)
+        allowed = apply_filters(hop1_hits, pq)
+        filtered_noise_count += len(hop1_hits) - len(allowed)
+        hop1_hits = allowed
         timings["hop1_enrich"] = int((time.time() - t) * 1000)
         deep_trace.append(
             {
                 "stage": "hop1",
                 "candidates": raw_total,
                 "kept": len(hop1_hits),
-                "enriched": len(need_h1),
+                "enriched": sum(bool(h.text and h.extra.get("_read_url") == h.url) for h in hop1_hits),
             }
         )
 
@@ -621,7 +597,7 @@ class Orchestrator:
 
         followup_queries: list[str] = list(clues.followup_queries)
         drill_urls: list[str] = [x["url"] for x in clues.buried_links[:2] if x.get("url")]
-        if s.llm_configured and (hop1_hits or candidate_links):
+        if allow_llm and s.llm_configured and (hop1_hits or candidate_links):
             from ..llm.client import LLMClient
 
             h1_lines = [
@@ -677,8 +653,10 @@ class Orchestrator:
         hop2_lists: dict[str, list[SearchHit]] = {}
         hop2_link_hits: list[SearchHit] = []
         hop2_tasks: list[Any] = [_run_subq(fq) for fq in followup_queries]
+        if livecrawl == "never":
+            drill_urls = []
         if drill_urls:
-            hop2_tasks.append(fetch_many(drill_urls, timeout=5.0, respect_robots=None))
+            hop2_tasks.append(self._read_citations(drill_urls, pq.original, timeout=5.0, score=0.85))
         if hop2_tasks:
             hop2_res = await asyncio.gather(*hop2_tasks, return_exceptions=True)
             for idx, _fq in enumerate(followup_queries):
@@ -686,36 +664,8 @@ class Orchestrator:
                 if isinstance(res_d, dict):
                     for src, rows in res_d.items():
                         hop2_lists[f"{src}@hop2_{idx}"] = rows
-            if drill_urls:
-                fps = hop2_res[-1]
-                if isinstance(fps, list):
-                    for u_c, fp in zip(drill_urls, fps, strict=True):
-                        if not fp.ok:
-                            continue
-                        ex = await asyncio.to_thread(extract_page, fp)
-                        if not ex.ok:
-                            continue
-                        fu = fp.final_url or u_c
-                        hop2_link_hits.append(
-                            SearchHit(
-                                url=fu,
-                                title=ex.title or fu,
-                                snippet=truncate_chars(ex.description or ex.text, 340),
-                                source="deep_citation",
-                                sources=["deep_citation"],
-                                score=0.85,
-                                fused_score=0.055,
-                                published_date=parse_date(ex.published_date) if ex.published_date else None,
-                                category=guess_category(fu, ex.title, ex.text[:300]),
-                                lang=ex.lang,
-                                author=ex.author,
-                                text=ex.text,
-                                media=ex.compact_media(),
-                                links=ex.compact_links(max_citations=8, max_subpages=8),
-                                outline=ex.outline[:16],
-                                extra={"deep_hop": 2},
-                            )
-                        )
+            if drill_urls and isinstance(hop2_res[-1], list):
+                hop2_link_hits = hop2_res[-1]
         timings["hop2_expand"] = int((time.time() - t) * 1000)
         deep_trace.append(
             {
@@ -750,15 +700,18 @@ class Orchestrator:
                 h.merge(prev)
 
         need_h2 = [h for h in merged[: max(s.enrich_top_k, req.num_results)] if h.text is None]
-        if need_h2 and (req.livecrawl or s.livecrawl_default) != "never":
+        if livecrawl != "never" and need_h2:
             await self._enrich(need_h2[:6], timeout=4.0)
+        allowed = apply_filters(merged, pq)
+        filtered_noise_count += len(merged) - len(allowed)
+        merged = allowed
         if req.dedup_canonical and len(merged) >= 2:
             merged, post_dups = deduplicate_canonical(merged, pq)
             deduped_count += post_dups
 
         head = merged[: max(18, req.num_results * 2)]
         if req.rerank and head:
-            head = await rerank(pq.search_query, head, llm=True, pq=pq)
+            head = await rerank(pq.original, head, llm=allow_llm, pq=pq)
             if any("llm_grade" in h.extra for h in head):
                 pre_n = len(head)
                 good_hits = [h for h in head if h.extra.get("llm_grade", 1) > 0]
@@ -767,12 +720,12 @@ class Orchestrator:
                 filtered_noise_count += pre_n - len(head)
             elif req.strict_filter:
                 pre_n = len(head)
-                head = [h for h in head if (h.rerank_score is None or h.rerank_score >= 0.22)]
+                head = apply_rerank_floor(head)
                 filtered_noise_count += pre_n - len(head)
         timings["rerank_dedup"] = int((time.time() - t) * 1000)
 
         final_hits = head[: req.num_results]
-        if req.subpages > 0 and final_hits:
+        if livecrawl != "never" and req.subpages > 0 and final_hits:
             target_q = req.subpage_target or pq.search_query
             await asyncio.gather(
                 *(
@@ -781,7 +734,7 @@ class Orchestrator:
                 )
             )
         if req.highlights:
-            with_highlights(pq.search_query, final_hits, req.highlight_max_chars)
+            with_highlights(req.highlight_query or req.query, final_hits, req.highlight_max_chars, req.highlight_items)
 
         results = [self._to_dict(h, req, pq) for h in final_hits]
         deep_trace.append(
@@ -795,6 +748,7 @@ class Orchestrator:
         resp = SearchResponse(
             query=req.query,
             results=results,
+            manual_search_links=[] if results else [link for p in providers if (link := p.manual_search_link(pq))],
             request_id=key[-16:],
             resolved_query=self._resolved(pq),
             search_type="deep",
@@ -808,14 +762,14 @@ class Orchestrator:
         )
         if not req.debug and results:
             cache_set(key, {k: v for k, v in resp.__dict__.items() if k != "cached"}, s.cache_ttl_search)
-        if final_hits:
+        if livecrawl != "never" and s.index_on_search and final_hits:
             try:
                 from ..indexing.pipeline import IndexingPipeline
 
                 indexable = [
                     h
                     for h in final_hits[: s.enrich_top_k]
-                    if h.extra.get("llm_grade", 2) >= 2 and h.final_score >= 0.35
+                    if not h.extra.get("low_confidence") and h.extra.get("llm_grade", 2) >= 2 and h.final_score >= 0.35
                 ]
                 if indexable:
                     IndexingPipeline.get().enqueue_background(indexable, source="deep_search")
@@ -861,7 +815,7 @@ class Orchestrator:
 
         async def run(p):
             try:
-                coro = p.search(pq, limit, pageno=pageno) if p.name == "searxng" else p.search(pq, limit)
+                coro = p.search_page(pq, limit, pageno)
                 cap = min(s.searxng_timeout, 5.2) + 0.5 if p.name == "searxng" else min(s.provider_timeout, 5.0) + 0.5
                 return p.name, await asyncio.wait_for(coro, timeout=cap)
             except asyncio.CancelledError:
@@ -878,7 +832,9 @@ class Orchestrator:
         task_map = {asyncio.create_task(run(p)): p.name for p in providers}
         pending = set(task_map.keys())
         pairs: list[tuple[str, list[SearchHit]]] = []
-        raw_hits = 0
+        eligible_urls: set[str] = set()
+        subject = lookup_subject(pq.original)
+        matching_urls: set[str] = set()
         searxng_done = not has_searxng
 
         # Straggler-proof progressive gather: never let a single slow/throttled secondary upstream
@@ -888,7 +844,14 @@ class Orchestrator:
             for tk in done:
                 pname, phits = tk.result()
                 pairs.append((pname, phits))
-                raw_hits += len(phits)
+                # Off-domain rows cannot fill a scoped request or justify cancelling a slower index.
+                eligible = apply_filters(phits, pq) if pq.include_domains or pq.exclude_domains else phits
+                eligible_urls.update(h.url for h in eligible)
+                if subject:
+                    matching_urls.update(h.url for h in eligible if subject.evidence_fields(
+                        url=h.url, title=h.title, author=h.author or "", snippet=h.snippet, text=h.text or "",
+                        work=h.extra.get("work"),
+                    ))
                 if pname == "searxng":
                     searxng_done = True
             elapsed = time.monotonic() - t_start
@@ -896,7 +859,7 @@ class Orchestrator:
                 pending
                 and searxng_done
                 and len(pairs) >= min(2, len(providers))
-                and raw_hits >= max(14, limit)
+                and len(matching_urls if subject else eligible_urls) >= max(14, limit)
                 and elapsed >= 1.9
             ):
                 grace_done, still_pending = await asyncio.wait(pending, timeout=0.30)
@@ -920,6 +883,64 @@ class Orchestrator:
                 out[src] = gh
         return out
 
+    async def _verify_lookup_leads(
+        self, pools: list[dict[str, list[SearchHit]]], pq: ParsedQuery, subject: LookupSubject | None,
+    ) -> list[SearchHit]:
+        """On a miss, read a bounded batch of URLs independently returned for the same subject."""
+        settings = get_settings()
+        budget = min(settings.rescue_max_hits, settings.enrich_top_k)
+        if budget <= 0:
+            return []
+        votes: dict[str, set[str]] = {}
+        best: dict[str, SearchHit] = {}
+        for pool in pools:
+            for source, rows in pool.items():
+                # Rewrites and language variants of the same index count once.
+                engine = source_engine(source)
+                if engine == "neural":
+                    continue
+                for h in rows:
+                    try:
+                        url = h.norm_url
+                        path = urlsplit(url).path
+                    except ValueError as exc:
+                        log.debug("discarding malformed candidate address: %s", exc)
+                        continue
+                    if not url or not path.strip("/"):
+                        continue
+                    votes.setdefault(url, set()).add(engine)
+                    if url not in best or h.rank < best[url].rank:
+                        best[url] = h
+        agreed = sorted((u for u in votes if len(votes[u]) > 1), key=lambda u: (-len(votes[u]), best[u].rank, u))
+        leads = apply_filters([best[u] for u in agreed], pq)[:budget]
+        if not leads:
+            return []
+        pages = await self._fetch_pages_with_deadline([h.url for h in leads], settings.enrich_time_budget)
+
+        async def verify(page) -> SearchHit | None:
+            if not page.ok:
+                return None
+            url = page.final_url or page.url
+            extracted = await asyncio.to_thread(extract_page, page)
+            if not extracted.ok:
+                return None
+            media = extracted.compact_media(pq.original)
+            labels = [label for image in media.get("images", []) for label in image_labels(image, url)]
+            if subject and not subject.evidence_fields(url=url, title=extracted.title, author=extracted.author or "",
+                    snippet=extracted.description or "", text=extracted.text, highlights=labels, work=extracted.extra.get("work")):
+                return None
+            return SearchHit(
+                url=url, title=extracted.title, snippet=extracted.description or "", text=extracted.text,
+                author=extracted.author, published_date=parse_date(extracted.published_date),
+                source="verified_page", sources=sorted(votes.get(normalize_url(page.url), ())),
+                media=media, links=extracted.compact_links(), extra={**extracted.extra, "_read_url": url},
+            )
+
+        order = {h.norm_url: n for n, h in enumerate(leads)}
+        pages.sort(key=lambda page: order.get(normalize_url(page.url), len(order)))
+        checks = await asyncio.gather(*(verify(page) for page in pages))
+        return [hit for hit in checks if hit is not None]
+
     async def _mark_indexed(self, hits: list[SearchHit]) -> None:
         if not hits:
             return
@@ -935,19 +956,44 @@ class Orchestrator:
                 if pl:
                     if not h.text and pl.get("text"):
                         h.text = pl["text"]
+                        h.extra["_read_url"] = pl.get("url") or h.url
+                    if not h.author and pl.get("author"):
+                        h.author = pl["author"]
                     if not h.published_date and pl.get("published"):
                         h.published_date = pl["published"]
                     if (not h.category or h.category == "general") and pl.get("category"):
                         h.category = pl["category"]
                     pl_extra = pl.get("extra") or {}
-                    if not h.media and pl_extra.get("media"):
-                        h.media = pl_extra["media"]
+                    if pl_extra.get("work"):
+                        h.extra.setdefault("work", pl_extra["work"])
+                    if pl_extra.get("media"):
+                        h.media = merge_media(h.media or {}, pl_extra["media"])
                     if not h.links and pl_extra.get("links"):
                         h.links = pl_extra["links"]
                     if not h.outline and pl_extra.get("outline"):
                         h.outline = pl_extra["outline"]
         except Exception as e:  # noqa: BLE001
             log.debug("mark_indexed skipped: %s", e)
+
+    @staticmethod
+    async def _read_citations(urls: list[str], query: str, *, timeout: float, score: float) -> list[SearchHit]:
+        pages = await fetch_many(urls, timeout=timeout, respect_robots=None)
+        extracted = await asyncio.gather(
+            *(asyncio.to_thread(extract_page, page) for page in pages if page.ok), return_exceptions=True,
+        )
+        hits: list[SearchHit] = []
+        for ex in extracted:
+            if not isinstance(ex, Extracted) or not ex.ok:
+                continue
+            hits.append(SearchHit(
+                url=ex.url, title=ex.title or ex.url, snippet=truncate_chars(ex.description or ex.text, 340),
+                source="deep_citation", sources=["deep_citation"], score=score, fused_score=0.055,
+                published_date=parse_date(ex.published_date) if ex.published_date else None,
+                category=guess_category(ex.url, ex.title, ex.text[:300]), lang=ex.lang, author=ex.author,
+                text=ex.text, media=ex.compact_media(query), links=ex.compact_links(max_citations=8, max_subpages=8),
+                outline=ex.outline[:16], extra={**ex.extra, "deep_hop": 2, "_read_url": ex.url},
+            ))
+        return hits
 
     @staticmethod
     async def _fetch_pages_with_deadline(urls: list[str], timeout: float) -> list[Any]:
@@ -959,7 +1005,7 @@ class Orchestrator:
         """
         if not urls:
             return []
-        tasks = [asyncio.create_task(fetch_one(u, timeout=timeout, respect_robots=False)) for u in urls]
+        tasks = [asyncio.create_task(fetch_one(u, timeout=timeout)) for u in urls]
         done, pending = await asyncio.wait(tasks, timeout=timeout)
         pages: list[Any] = []
         for task in done:
@@ -984,12 +1030,18 @@ class Orchestrator:
         urls = [h.url for h in hits]
         budget = min(timeout or s.fetch_timeout, s.enrich_time_budget)
         pages = await self._fetch_pages_with_deadline(urls, budget)
-        by_url = {normalize_url(p.final_url or p.url): p for p in pages}
+        # Deadlines return completions out of order. Join by the exact requested URL
+        # so two requests that land on the same page cannot borrow each other's response.
+        by_url = {p.url: p for p in pages}
         clf = CategoryClassifier.get()
         # Extract DOM/text across all fetched pages in parallel across the threadpool
         ok_fps: list[tuple[int, Any]] = []
         for idx_h, h in enumerate(hits):
-            fp = by_url.get(h.norm_url) or by_url.get(normalize_url(h.url))
+            fp = by_url.get(h.url)
+            # The HTTP destination is known even when no readable text can be extracted.
+            if fp and fp.final_url and fp.final_url != h.url:
+                h.extra.setdefault("redirect_from", h.url)
+                h.url = fp.final_url
             if fp and fp.ok:
                 ok_fps.append((idx_h, fp))
         extracted_list = (
@@ -1005,6 +1057,7 @@ class Orchestrator:
                 fp, ex = pair
                 if ex.ok:
                     h.text = ex.text
+                    h.extra["_read_url"] = ex.url
                     if not h.title or len(h.title) < 4:
                         h.title = ex.title
                     h.author = h.author or ex.author
@@ -1015,25 +1068,16 @@ class Orchestrator:
                             else parse_date(str(ex.published_date))
                         )
                     h.lang = h.lang or ex.lang
-                    ex_media = ex.compact_media()
+                    # The output boundary ranks this bounded DOM pool for the actual query.
+                    ex_media = ex.media
                     if ex_media:
-                        if h.media:
-                            merged_media = {k: list(v) for k, v in h.media.items() if v}
-                            for mk, mlist in ex_media.items():
-                                dst = merged_media.setdefault(mk, [])
-                                seen_m = {normalize_url(x.get("url") or "") for x in dst}
-                                for item in mlist:
-                                    nu_m = normalize_url(item.get("url") or "")
-                                    if nu_m and nu_m not in seen_m and len(dst) < 12:
-                                        seen_m.add(nu_m)
-                                        dst.append(item)
-                            h.media = merged_media
-                        else:
-                            h.media = ex_media
+                        h.media = merge_media(h.media or {}, ex_media)
                     h.links = ex.compact_links(max_citations=10, max_subpages=10) or h.links
                     h.outline = ex.outline[:16] if ex.outline else h.outline
                     if not h.category or h.category == "general":
                         h.category = clf.classify_one(fp.final_url or h.url, h.title, ex.text[:500])
+                    if ex.extra.get("work"):
+                        h.extra["work"] = ex.extra["work"]
                     h.extra.setdefault("description", ex.description)
                     h.extra.setdefault("image", ex.image)
                     if ex.image and "thumbnail" not in h.extra:
@@ -1083,16 +1127,23 @@ class Orchestrator:
             "author": h.author,
             "indexed": h.indexed,
         }
-        if h.highlights:
-            d["highlights"] = h.highlights
-        elif req.highlights:
-            d["highlights"] = (
-                [truncate_chars(h.snippet, req.highlight_max_chars or s.highlight_max_chars)] if h.snippet else []
-            )
+        subject = lookup_subject(pq.original) if pq else None
+        if subject and h.text and not subject.evidence_fields(
+            url=h.url, title=h.title, author=h.author or "", snippet=d["snippet"], highlights=h.highlights or (),
+        ):
+            excerpt = subject.excerpt(h.text, s.highlight_max_chars * 2)
+            if excerpt:
+                d["snippet"] = excerpt
+        if req.highlights:
+            d["highlights"] = h.highlights or []
+            d["highlight_source"] = ("page" if h.text and h.extra.get("_read_url") == h.url
+                                     else "provider") if d["highlights"] else None
         if req.include_text:
             d["text"] = truncate_chars(h.text or "", max_chars) if h.text else None
         if req.include_media and h.media:
-            d["media"] = h.media
+            d["media"] = dict(h.media)
+            if h.media.get("images"):
+                d["media"]["images"] = ranked_images(h.media["images"], h.url, req.query)[:15]
         if req.include_links and h.links:
             d["links"] = h.links
         if h.outline and (req.include_text or req.subpages > 0):
@@ -1135,7 +1186,11 @@ class Orchestrator:
                     "also_seen_on",
                     "relevance_cov",
                     "matched_anchors",
+                    "matched_clues",
+                    "work",
                     "deep_hop",
+                    "low_confidence",
+                    "redirect_from",
                 )
                 and v is not None
             }
@@ -1229,7 +1284,7 @@ class Orchestrator:
                     "published_date": ex.published_date,
                     "text": truncate_chars(ex.text, max_chars),
                     "highlights": make_highlights(ex.text, query or "", 240, max_items=2) if query else [],
-                    "media": ex.compact_media(),
+                    "media": ex.compact_media(query or ""),
                 }
             )
         if sub_out:
@@ -1285,6 +1340,7 @@ class Orchestrator:
                 "lang": pl.get("lang"),
                 "category": pl.get("category") or guess_category(url),
                 "site_name": pl_extra.get("site_name") or url_domain(url),
+                **({"work": pl_extra["work"]} if pl_extra.get("work") else {}),
                 "description": pl_extra.get("description"),
                 "text": truncate_chars(pl.get("text") or "", max_chars),
                 "highlights": make_highlights(pl.get("text") or "", query, 300) if query else [],
@@ -1304,11 +1360,12 @@ class Orchestrator:
                 "lang": ex.lang,
                 "category": cat,
                 "site_name": ex.site_name or url_domain(final_u),
+                **({"work": ex.extra["work"]} if ex.extra.get("work") else {}),
                 "description": ex.description,
                 "text": truncate_chars(ex.text, max_chars),
                 "highlights": make_highlights(ex.text, query, 300) if query else [],
                 "outline": ex.outline,
-                "media": ex.compact_media(),
+                "media": ex.compact_media(query or ""),
                 "links": ex.links,
                 "from_index": False,
             }
@@ -1335,13 +1392,15 @@ class Orchestrator:
                         {
                             "url": fu,
                             "title": cex.title or fu,
+                            "author": cex.author,
+                            **({"work": cex.extra["work"]} if cex.extra.get("work") else {}),
                             "category": CategoryClassifier.get().classify_one(fu, cex.title, cex.text[:400]),
                             "published_date": cex.published_date,
                             "snippet": truncate_chars(cex.description or cex.text, 280),
                             "text": truncate_chars(cex.text, min(max_chars, 2500)),
                             "highlights": make_highlights(cex.text, query, 240, max_items=2) if query else [],
                             "outline": cex.outline[:10],
-                            "media": cex.compact_media(),
+                            "media": cex.compact_media(query or ""),
                             "citations_count": len(cex.links.get("citations") or []),
                         }
                     )
@@ -1445,6 +1504,8 @@ class Orchestrator:
         *,
         text_max_chars: int | None = None,
         highlights_query: str | None = None,
+        highlight_max_chars: int | None = None,
+        highlight_items: int = 3,
         livecrawl: str | None = None,
         with_text: bool = True,
         with_highlights_flag: bool = False,
@@ -1457,34 +1518,33 @@ class Orchestrator:
         from ..indexing.store import VectorStore
 
         store = await asyncio.to_thread(VectorStore.get)
-        out: dict[str, dict] = {}
-        missing: list[str] = []
+        # Search dedup keys can collapse distinct resources. Bind reads by input position.
+        out: list[dict] = []
+        passage_size = s.highlight_max_chars if highlight_max_chars is None else highlight_max_chars
         live = livecrawl or "preferred"
-        for u in urls:
-            if live == "never":
+        if live == "never":
+            for u in urls:
                 pl = await asyncio.to_thread(store.get_page, u)
-                out[normalize_url(u)] = (
-                    self._content_from_payload(pl, u, text_max_chars, highlights_query, with_text, with_highlights_flag, with_media, with_links)
+                out.append(
+                    self._content_from_payload(pl, u, text_max_chars, highlights_query, with_text, with_highlights_flag, with_media, with_links, passage_size, highlight_items)
                     if pl
                     else {"url": u, "error": "not in index (livecrawl=never)"}
                 )
-            else:
-                missing.append(u)
-        if missing:
-            pages = await fetch_many(missing, respect_robots=None)
-            for u, fp in zip(missing, pages, strict=True):
+        elif urls:
+            pages = await fetch_many(urls, respect_robots=None)
+            for u, fp in zip(urls, pages, strict=True):
                 if not fp.ok:
                     pl = await asyncio.to_thread(store.get_page, u)
                     if pl:
-                        out[normalize_url(u)] = self._content_from_payload(
-                            pl, u, text_max_chars, highlights_query, with_text, with_highlights_flag, with_media, with_links
-                        )
+                        out.append(self._content_from_payload(
+                            pl, u, text_max_chars, highlights_query, with_text, with_highlights_flag, with_media, with_links, passage_size, highlight_items
+                        ))
                         continue
-                    out[normalize_url(u)] = {"url": u, "error": fp.error or f"http {fp.status}"}
+                    out.append({"url": u, "error": fp.error or f"http {fp.status}"})
                     continue
                 ex = await asyncio.to_thread(extract_page, fp)
                 if not ex.ok:
-                    out[normalize_url(u)] = {"url": u, "error": "extraction failed", "title": ex.title}
+                    out.append({"url": u, "error": "extraction failed", "title": ex.title})
                     continue
                 d: dict[str, Any] = {
                     "url": fp.final_url or u,
@@ -1500,10 +1560,10 @@ class Orchestrator:
                     d["text"] = truncate_chars(ex.text, text_max_chars or s.text_max_chars_default)
                 if with_highlights_flag:
                     d["highlights"] = make_highlights(
-                        ex.text, highlights_query or "", s.highlight_max_chars if highlights_query else 300
+                        ex.text, highlights_query or "", passage_size, highlight_items
                     )
                 if with_media:
-                    d["media"] = ex.compact_media()
+                    d["media"] = ex.compact_media(highlights_query or "")
                 if with_links:
                     d["links"] = ex.compact_links()
                 if subpages > 0 and ex.links.get("subpages"):
@@ -1511,10 +1571,16 @@ class Orchestrator:
                     await self._attach_subpages(tmp_hit, query=subpage_target or highlights_query, max_subpages=min(subpages, 8))
                     if tmp_hit.subpages:
                         d["subpages"] = tmp_hit.subpages
-                out[normalize_url(u)] = d
-        return [out.get(normalize_url(u), {"url": u, "error": "not fetched"}) for u in urls]
+                out.append(d)
+        for u, item in zip(urls, out, strict=True):
+            if item["url"] != u:
+                item["requested_url"] = u
+            if item.get("highlights"):
+                item["highlight_source"] = "index" if item.get("indexed") else "page"
+        return out
 
-    def _content_from_payload(self, pl: dict, u: str, max_chars, hq, with_text, with_hl, with_media=True, with_links=True) -> dict:
+    def _content_from_payload(self, pl: dict, u: str, max_chars, hq, with_text, with_hl, with_media=True, with_links=True,
+                              passage_size: int | None = None, highlight_items: int = 3) -> dict:
         s = get_settings()
         pl_extra = pl.get("extra") or {}
         d: dict[str, Any] = {
@@ -1532,7 +1598,8 @@ class Orchestrator:
         if with_text:
             d["text"] = truncate_chars(pl.get("text") or "", max_chars or s.text_max_chars_default)
         if with_hl:
-            d["highlights"] = make_highlights(pl.get("text") or "", hq or "", s.highlight_max_chars)
+            d["highlights"] = make_highlights(pl.get("text") or pl.get("summary") or "", hq or "",
+                                              s.highlight_max_chars if passage_size is None else passage_size, highlight_items)
         if with_media and pl_extra.get("media"):
             d["media"] = pl_extra["media"]
         if with_links and pl_extra.get("links"):

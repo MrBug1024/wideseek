@@ -82,7 +82,9 @@ def test_qu_heuristic_code():
 def test_qu_heuristic_news_relative_date():
     pq = QueryUnderstanding().heuristic("小米 SU7 最新消息")
     assert pq.intent == "news"
-    assert pq.start_date == dt.date.today() - dt.timedelta(days=31)
+    assert pq.start_date is None  # An inferred news topic does not impose a publication cutoff.
+    explicit = QueryUnderstanding().heuristic("published in the past 2 days")
+    assert explicit.start_date == dt.date.today() - dt.timedelta(days=2)
 
 
 # --------------------------------------------------------------------------- fusion
@@ -111,7 +113,7 @@ def test_apply_filters_domains_and_category():
     hits = [_hit("https://arxiv.org/abs/1", "arxiv", 0, category="research paper"), _hit("https://blog.csdn.net/x", "searxng:bing", 1, category="blog")]
     pq = ParsedQuery(original="q", search_query="q", include_domains=["arxiv.org"])
     assert [h.url for h in apply_filters(hits, pq)] == ["https://arxiv.org/abs/1"]
-    pq2 = ParsedQuery(original="q", search_query="q", category="research paper")
+    pq2 = ParsedQuery(original="q", search_query="q", category="research paper", explicit_category=True)
     assert [h.url for h in apply_filters(hits, pq2)] == ["https://arxiv.org/abs/1"]
 
 

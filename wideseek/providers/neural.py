@@ -30,7 +30,8 @@ class NeuralProvider(SearchProvider):
         from ..indexing.store import to_hit
 
         flt_kw: dict[str, Any] = {}
-        if pq.category and pq.category != "general":
+        # A guessed query label is a ranking hint across indexed document types.
+        if pq.explicit_category and pq.category and pq.category != "general":
             flt_kw["category"] = pq.category
         if pq.include_domains:
             flt_kw["include_domains"] = pq.include_domains

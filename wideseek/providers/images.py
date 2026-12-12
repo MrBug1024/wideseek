@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import hashlib
 import logging
-import re
 
 from ..http import fetch_json
 from ..keywords import tokenize_for_match, web_query
@@ -17,11 +16,6 @@ from .base import SearchProvider
 
 log = logging.getLogger("wideseek.providers.images")
 
-_IMAGE_NOISE_RE = re.compile(
-    r"(照片|个人照片|工作照|近照|头像|人脸|图片|高清图|写真|写真照|壁纸|\b(photo|photos|picture|pictures|portrait|headshot|avatar|image|images|face)\b)",
-    re.I,
-)
-_CORP_SUFFIX_RE = re.compile(r"(有限责任公司|股份有限公司|有限公司|集团公司)")
 _CHROME_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
     "Chrome/126.0.0.0 Safari/537.36"
@@ -29,11 +23,11 @@ _CHROME_UA = (
 
 
 def _clean_image_query(q: str) -> str:
-    """Strip image intent words and verbose corporate suffixes so image engines match the actual subject."""
-    s = _IMAGE_NOISE_RE.sub(" ", q)
-    s = _CORP_SUFFIX_RE.sub("", s)
-    s = re.sub(r"\s+", " ", s).strip()
-    return web_query(s or q, max_words=6)
+    from ..retrieval.names import extract_zh_company_info
+
+    for company in extract_zh_company_info(q):
+        q = q.replace(company["full"], company["brand"])
+    return web_query(q, max_words=6)
 
 
 class So360ImageProvider(SearchProvider):
@@ -87,7 +81,7 @@ class So360ImageProvider(SearchProvider):
             img_url = (it.get("img") or it.get("thumb") or "").strip()
             thumb_url = (it.get("thumb") or img_url).strip()
             page_url = (it.get("link") or img_url).strip()
-            title = strip_html(str(it.get("title") or "")).strip() or q
+            title = strip_html(str(it.get("title") or "")).strip()
             if page_url in seen_pages:
                 # Attach extra image to existing hit from the same source page
                 for prev in hits:
@@ -103,7 +97,7 @@ class So360ImageProvider(SearchProvider):
                 SearchHit(
                     url=page_url,
                     title=title[:220],
-                    snippet=f"[图片检索结果{dim_note}] {title} — 图片直链: {img_url}",
+                    snippet=f"[图片检索结果{dim_note}] {title}",
                     source="so360_images",
                     score=min(1.0, sc),
                     rank=len(hits),

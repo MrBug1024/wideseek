@@ -63,6 +63,14 @@ class SearchProvider(abc.ABC):
     async def search(self, pq: ParsedQuery, limit: int) -> list[SearchHit]:
         ...
 
+    async def search_page(self, pq: ParsedQuery, limit: int, pageno: int) -> list[SearchHit]:
+        """Unpaged sources reuse their ranked list. Paged sources override this method."""
+        return await self.search(pq, limit)
+
+    def manual_search_link(self, pq: ParsedQuery) -> dict[str, str] | None:
+        """Optional interactive search page for an explicitly requested publisher."""
+        return None
+
     async def health(self) -> bool:
         return True
 

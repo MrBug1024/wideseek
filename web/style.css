@@ -1686,6 +1686,23 @@ pre code {
 .forensic-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 7px; }
 .forensic-label { font-size: 11.5px; color: var(--dim); min-width: 72px; }
 .chip-entity, .chip-soft { font-size: 11.5px; padding: 2px 8px; border-radius: 4px; border: 1px solid var(--border); background: var(--surface-subtle); }
+.turn-block, .turn-block .md-body, .answer-pictures figure { min-width: 0; overflow-wrap: anywhere; }
+.turn-block .md-body table { display: block; max-width: 100%; overflow-x: auto; }
+.turn-block .sources-section { margin: 16px 0 8px; }
+.answer-image { display: inline-block; max-width: 100%; vertical-align: middle; }
+.answer-image img { display: block; width: 200px; max-width: 100%; height: auto; max-height: 220px; object-fit: contain; border-radius: 5px; }
+.answer-image img[hidden] { display: none; }
+.md-body td .answer-image { width: clamp(76px, 14vw, 180px); }
+.md-body td:has(.answer-image) { vertical-align: middle; }
+.answer-pictures { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 12px; }
+.answer-pictures figure { margin: 0; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.answer-pictures img { display: block; width: 100%; max-height: 360px; object-fit: contain; background: var(--surface-subtle); }
+.answer-pictures img[hidden] { display: none; }
+.answer-pictures figcaption { padding: 9px 12px; }
+.answer-pictures figcaption a { display: block; margin-top: 4px; font-size: 12px; }
+.consulted-sources { margin-top: 12px; color: var(--text-soft); font-size: 12px; }
+.consulted-sources summary { cursor: pointer; }
+.consulted-sources li { margin: 5px 0; overflow-wrap: anywhere; }
 .asset-box { margin-top: 10px; }
 .img-row { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; }
 .img-thumb-btn { border: 1px solid var(--border); background: none; padding: 0; border-radius: 5px; overflow: hidden; cursor: pointer; flex-shrink: 0; }
@@ -1817,4 +1834,16 @@ pre code {
   .pg-split { grid-template-columns: 1fr; height: auto; }
   .console-main { overflow-y: auto; }
   .sources-grid { grid-template-columns: repeat(2, 1fr); }
+}
+
+@media (max-width: 760px) {
+  .exa-sidebar { position: absolute; inset: 0 auto 0 0; }
+  .agent-history-rail { position: absolute; inset: 0 auto 0 0; z-index: 2; }
+  .chat-scroll { padding: 16px; }
+  .composer-shell { padding: 8px; }
+  .composer-bar, .composer-left { flex-wrap: wrap; }
+  .console-topbar { padding: 0 10px; overflow-x: auto; }
+  .topbar-left { flex-shrink: 0; }
+  .topbar-sep, .topbar-sub { display: none; }
+  .sources-grid { grid-template-columns: minmax(0, 1fr); }
 }

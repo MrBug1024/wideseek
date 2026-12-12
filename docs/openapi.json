@@ -117,6 +117,52 @@
         "title": "AgentMessageIn",
         "type": "object"
       },
+      "AnswerCitationOut": {
+        "description": "The id is the 1-based reference number used in the generated answer.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "publishedDate": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Publisheddate"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "url",
+          "text"
+        ],
+        "title": "AnswerCitationOut",
+        "type": "object"
+      },
       "AnswerRequestIn": {
         "additionalProperties": false,
         "properties": {
@@ -208,6 +254,46 @@
           "query"
         ],
         "title": "AnswerRequestIn",
+        "type": "object"
+      },
+      "AnswerResponseOut": {
+        "properties": {
+          "answer": {
+            "title": "Answer",
+            "type": "string"
+          },
+          "citations": {
+            "items": {
+              "$ref": "#/components/schemas/AnswerCitationOut"
+            },
+            "title": "Citations",
+            "type": "array"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "results": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Results",
+            "type": "array"
+          },
+          "search_ms": {
+            "title": "Search Ms",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "answer",
+          "model",
+          "results",
+          "citations",
+          "search_ms"
+        ],
+        "title": "AnswerResponseOut",
         "type": "object"
       },
       "ApiKeyCreateIn": {
@@ -1419,6 +1505,17 @@
             "title": "Latencyms",
             "type": "integer"
           },
+          "manualSearchLinks": {
+            "description": "Interactive publisher searches available after a scoped miss.",
+            "items": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "title": "Manualsearchlinks",
+            "type": "array"
+          },
           "providersUsed": {
             "items": {
               "type": "string"
@@ -1747,8 +1844,11 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
-              }
+                "schema": {
+                  "$ref": "#/components/schemas/AnswerResponseOut"
+                }
+              },
+              "text/event-stream": {}
             },
             "description": "Successful Response"
           },

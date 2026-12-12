@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+import time
 import xml.etree.ElementTree as ET
 from urllib.parse import quote
 
@@ -11,8 +12,9 @@ from ..cache import cache_get, cache_set
 from ..http import fetch_json, fetch_text
 from ..keywords import content_terms, english_variant, web_query
 from ..models import ParsedQuery, SearchHit
-from ..utils import strip_html
+from ..utils import strip_html, url_domain
 from .base import SearchProvider, to_iso_date
+from .news_redirect import resolve_items
 
 log = logging.getLogger("wideseek.providers.tech")
 
@@ -153,12 +155,13 @@ class GoogleNewsProvider(SearchProvider):
         self.timeout = timeout
 
     async def search(self, pq: ParsedQuery, limit: int) -> list[SearchHit]:
+        started = time.monotonic()
         q = web_query(pq.search_query, max_words=6)
         if not q:
             return []
         has_cjk = bool(re.search(r"[\u4e00-\u9fff]", q))
         hl, gl, ceid = ("zh-CN", "CN", "CN:zh-Hans") if has_cjk else ("en-US", "US", "US:en")
-        ck = f"gnews:{hl}:" + hashlib.md5(f"{q}:{limit}".encode()).hexdigest()
+        ck = f"gnews:v2:{hl}:" + hashlib.md5(f"{q}:{limit}".encode()).hexdigest()
         cached = cache_get(ck)
         if isinstance(cached, list):
             items = cached
@@ -178,13 +181,18 @@ class GoogleNewsProvider(SearchProvider):
                     src_el = it.find("source")
                     src_name = src_el.text.strip() if (src_el is not None and src_el.text) else None
                     if t and link.startswith("http"):
-                        items.append({"title": t, "url": link, "snippet": desc, "published": pub, "author": src_name})
+                        items.append({
+                            "title": t, "url": link, "snippet": desc, "published": pub, "author": src_name,
+                            "publisher_domain": url_domain(src_el.get("url") or "") if src_el is not None else "",
+                        })
             except Exception as e:  # noqa: BLE001
                 log.debug("google_news xml parse failed: %s", e)
                 return []
             if items:
                 cache_set(ck, items, 900)
 
+        items = items[:limit]
+        await resolve_items(items, self.timeout - (time.monotonic() - started))
         hits: list[SearchHit] = []
         n = max(len(items), 1)
         for i, it in enumerate(items[:limit]):
@@ -200,6 +208,7 @@ class GoogleNewsProvider(SearchProvider):
                     category="news",
                     lang="zh" if has_cjk else "en",
                     author=it.get("author"),
+                    extra={k: it[k] for k in ("redirect_from", "unresolved_publisher") if it.get(k)},
                 )
             )
         if hits:

@@ -28,27 +28,13 @@ from ..models import ParsedQuery, SearchHit
 from ..utils import normalize_url, url_domain
 from .intent_guard import IntentSpec, guard_query
 from .quality import (
-    _COMPOUND_BRAND_SUFFIXES_Q,
     _NON_ALNUM_CJK_RE,
-    _PRIMARY_EXACT_OR_SUFFIX,
     _SPACED_SPEC_RE,
     _anchor_matches_text,
-    _dom_matches,
     extract_query_anchors,
     extract_zh_company_info,
 )
 
-_DEEP_PATH_SIGNAL_RE = re.compile(
-    r"/(?:docs?|documentation|spec|specs|pep-\d+|rfc\d+|abs|pdf|paper|whitepaper|report|"
-    r"about|team|people|person|leader|executive|profile|bio|faculty|member|detail|item|in)/",
-    re.I,
-)
-_LOW_VALUE_LINK_RE = re.compile(
-    r"(^https?://(?:www\.)?(?:baidu|sogou|so|bing|google)\.[a-z.]+/(?:s|search|link)\?|"
-    r"/(?:login|signin|signup|register|privacy|terms|cookie|help|feedback|contact|advertise|download-app)\b|"
-    r"author\.baidu\.com|beian\.miit\.gov\.cn)",
-    re.I,
-)
 _ARXIV_INLINE_RE = re.compile(r"\barXiv:\s*(\d{4}\.\d{4,5})\b", re.I)
 
 
@@ -92,9 +78,7 @@ def discover_verified_clues(
     # 1. Scan verified hits for co-referent canonical names in sentences that match ALL user anchors
     brand_stems: list[str] = []
     for d in spec.distinctive_terms:
-        if len(d) == 4 and any(d.endswith(sfx) for sfx in _COMPOUND_BRAND_SUFFIXES_Q):
-            brand_stems.append(d[:2])
-        elif re.fullmatch(r"[\u4e00-\u9fff]{2,4}", d):
+        if re.fullmatch(r"[\u4e00-\u9fff]{2,4}", d):
             brand_stems.append(d[:2])
     for c in spec.companies:
         if c.get("brand"):
@@ -112,7 +96,7 @@ def discover_verified_clues(
             if spec.distinctive_terms:
                 matched = [
                     d for d in spec.distinctive_terms
-                    if _anchor_matches_text(d, s_low, s_norm, spec.is_culinary_query)
+                    if _anchor_matches_text(d, s_low, s_norm)
                 ]
                 # Require strong anchor co-occurrence in the EXACT SAME sentence to prevent entity drift!
                 need_n = min(2, len(spec.distinctive_terms))
@@ -138,7 +122,7 @@ def discover_verified_clues(
                 _add_alias(f"arXiv {m_ax.group(1)}")
 
         # Track official entity domains discovered in Hop-1
-        if h.extra.get("authority_label") == "官方来源":
+        if h.extra.get("authority_tier") == "primary":
             dom = url_domain(h.url)
             if dom and dom not in clues.official_domains:
                 clues.official_domains.append(dom)
@@ -173,10 +157,10 @@ def discover_verified_clues(
             if not an or an in alias_norm:
                 continue
             # Skip short brand ("人和数据") when top_alias ("贵州人和致远数据服务有限责任公司") already expands it
-            if _anchor_matches_text(a, top_alias.lower(), alias_norm, spec.is_culinary_query):
+            if _anchor_matches_text(a, top_alias.lower(), alias_norm):
                 continue
             other_anchors.append(a)
-        facets = [f for f in (intent.facets[:2] if intent.facets else []) if f not in top_alias and f not in ("数据", "公司", "企业")]
+        facets = [f for f in (intent.facets[:2] if intent.facets else []) if f not in top_alias]
         tail = " ".join(other_anchors[:2] + facets[:1])
         _push_query(f"{top_alias} {tail}".strip())
 
@@ -208,7 +192,7 @@ def discover_verified_clues(
         for fl in ((h.media or {}).get("files") or [])[:4]:
             u = (fl.get("url") or "").strip()
             nu = normalize_url(u)
-            if not u.startswith("http") or nu in seen_urls or nu in seen_cand or _LOW_VALUE_LINK_RE.search(u):
+            if not u.startswith("http") or nu in seen_urls or nu in seen_cand:
                 continue
             seen_cand.add(nu)
             title = (fl.get("title") or "PDF Document").strip()
@@ -224,14 +208,13 @@ def discover_verified_clues(
             for item in ((h.links or {}).get(bucket) or [])[:10]:
                 u = (item.get("url") or "").strip()
                 nu = normalize_url(u)
-                if not u.startswith("http") or nu in seen_urls or nu in seen_cand or _LOW_VALUE_LINK_RE.search(u):
+                if not u.startswith("http") or nu in seen_urls or nu in seen_cand:
                     continue
                 dom = url_domain(u)
                 path = urlsplit(u).path or "/"
                 # Skip bare domain homepages ("https://baidu.com/") — we want deep content pages!
                 if path in ("", "/") and not urlsplit(u).query:
                     continue
-                seen_cand.add(nu)
                 title = (item.get("title") or dom).strip()
                 blob = f"{title} {u}".lower()
                 norm_blob = _NON_ALNUM_CJK_RE.sub("", blob)
@@ -239,22 +222,19 @@ def discover_verified_clues(
                 sc = parent_bonus
                 if item.get("in_body") or bucket == "citations":
                     sc += 0.15
-                if _dom_matches(dom, _PRIMARY_EXACT_OR_SUFFIX) or dom.endswith((".gov", ".gov.cn", ".edu", ".edu.cn")):
-                    sc += 0.34
-                elif dom in ("baike.baidu.com", "linkedin.com", "cn.linkedin.com") or dom in clues.official_domains:
+                if dom in clues.official_domains:
                     sc += 0.30
-                if _DEEP_PATH_SIGNAL_RE.search(path):
-                    sc += 0.18
                 if anchor_list:
                     a_hits = sum(
                         1 for a in anchor_list
-                        if _anchor_matches_text(a, blob, norm_blob, spec.is_culinary_query)
+                        if _anchor_matches_text(a, blob, norm_blob)
                     )
                     sc += 0.50 * (a_hits / max(len(spec.distinctive_terms), 1))
                 elif terms:
                     sc += 0.40 * (sum(1 for t in terms if t in blob) / len(terms))
 
                 if sc >= 0.32:
+                    seen_cand.add(nu)
                     seq += 1
                     scored_links.append((sc, -seq, {"url": u, "title": title[:120], "kind": bucket}))
 

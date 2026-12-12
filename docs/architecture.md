@@ -36,7 +36,7 @@ SearchRequest
 | 统一远程 AI 网关 + 动态目录 | 通过 `WIDESEEK_API_KEY`、`WIDESEEK_BASE_URL`、`WIDESEEK_MODEL_CATALOG_URL` 自动发现远程 vLLM/OpenAI 模型 |
 | 结构化调用默认关闭思考链 | 对 Qwen3 等推理模型自动携带 `chat_template_kwargs.enable_thinking=false`，耗时与 Token 消耗降低 70%+ |
 | Qdrant BM25 稀疏优先 + 可选混合 | 默认用 jieba + BM25 IDF 构建稀疏向量索引（零模型依赖），若存在历史密集集合自动无损迁移；配置远程 Embedding 即升混合检索 |
-| 规则与双语特征零样本分类 | `indexing/classifier.py` 使用域名规则 + URL 路径特征 + 中英文词汇权重完成 14 类目归类，耗时 <0.1ms |
+| 规则与双语特征零样本分类 | `indexing/classifier.py` 结合资源类型、标题和摘要的语料特征归类。文本证据稀少时再参考发布者的栏目 |
 
 ## 3. 数据模型
 
@@ -48,6 +48,6 @@ SearchRequest
 ## 4. 扩展点
 
 - 新数据源：继承 `providers/base.py::SearchProvider`，在 `config.providers` 与 `registry.py` 注册
-- 新类目：`models.CATEGORIES` + `classifier.py` 规则表
+- 新类目：在 `taxonomy.CATALOG` 声明公开 ID、展示信息和兼容输入。查询推断出的类别用于路由和排序，调用方显式填写的类别可以参与过滤
 - 远程模型扩展：当远程模型网关上线 Embedding 或 Reranker 模型时，仅需在 `.env` 设置 `WIDESEEK_EMBEDDING_MODEL` 或 `WIDESEEK_RERANKER_MODEL`
 - 评测：向 `eval/golden/*.jsonl` 添加测试集，执行 `python -m wideseek.cli eval --judge`

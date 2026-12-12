@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import math
 import re
 import time
 from pathlib import Path
@@ -10,6 +9,7 @@ from urllib.parse import unquote, urlsplit
 
 from ..config import get_settings
 from ..utils import url_domain
+from .metrics import document_id, ndcg_at_k
 
 
 def load_cases(path: Path | None = None) -> list[dict]:
@@ -66,48 +66,31 @@ def _match_one(url: str, ref: str) -> bool:
 
 
 def evaluate_case(case: dict, results: list[dict], k: int) -> dict:
-    relevant = case.get("relevant_urls") or []
-    domains = [d.lower() for d in (case.get("preferred_domains") or [])]
-    hits = 0
-    exact_matched: set[int] = set()
+    """Score judged pages once. Domain coverage is a separate diagnostic."""
+    references = {document_id(url) for url in case.get("relevant_urls") or []}
+    domains = {d.lower() for d in case.get("preferred_domains") or []}
+    matched: set[str] = set()
+    grades: list[int] = []
     domain_hits = 0
-    first_rel = None
-    gains = []
-    for i, r in enumerate(results[:k], 1):
-        u = r.get("url", "")
-        rel_idx = next((j for j, ru in enumerate(relevant) if _match_one(u, ru)), None)
-        dom = url_domain(u)
-        dom_ok = any(dom == d or dom.endswith("." + d) for d in domains) if domains else False
-        if rel_idx is not None and rel_idx not in exact_matched:
-            exact_matched.add(rel_idx)
-            g = 1.0
-        elif dom_ok:
-            g = 0.5
-        else:
-            g = 0.0
-        if not relevant and not domains:
-            g = 0.0
-        gains.append(g)
-        if g >= 1.0:
-            hits += 1
-            if first_rel is None:
-                first_rel = i
-        elif g > 0:
-            domain_hits += 1
-            if first_rel is None:
-                first_rel = i
-    if relevant:
-        recall = len(exact_matched) / len(relevant)
-    elif domains:
-        recall = min(1.0, domain_hits / min(k, 5))  # domain-only cases: how many of the top-5 are on preferred domains
-    else:
-        recall = 0.0
-    mrr = (1.0 / first_rel) if first_rel else 0.0
-    dcg = sum(g / math.log2(i + 1) for i, g in enumerate(gains, 1))
-    ideal = sorted(gains, reverse=True)
-    idcg = sum(g / math.log2(i + 1) for i, g in enumerate(ideal, 1))
-    ndcg = dcg / idcg if idcg > 0 else 0.0
-    return {"recall": recall, "mrr": mrr, "ndcg": ndcg, "hits": hits, "top_urls": [r.get("url") for r in results[:k]], "top_titles": [r.get("title") for r in results[:k]], "top_snippets": [r.get("snippet") for r in results[:k]]}
+    for result in results[:k]:
+        url = result.get("url") or ""
+        doc = document_id(url)
+        relevant = doc in references and doc not in matched
+        grades.append(int(relevant))
+        if relevant:
+            matched.add(doc)
+        host = url_domain(url)
+        domain_hits += any(host == domain or host.endswith("." + domain) for domain in domains)
+    first = next((i for i, grade in enumerate(grades, 1) if grade), None)
+    return {
+        "recall": len(matched) / len(references) if references else None,
+        "mrr": (1.0 / first if first else 0.0) if references else None,
+        "ndcg": ndcg_at_k(grades, [1] * min(k, len(references)), k) if references else None,
+        "hits": len(matched), "domain_hit_at_k": bool(domain_hits) if domains else None,
+        "top_urls": [r.get("url") for r in results[:k]],
+        "top_titles": [r.get("title") for r in results[:k]],
+        "top_snippets": [r.get("snippet") for r in results[:k]],
+    }
 
 
 async def llm_judge(query: str, results: list[dict], k: int = 10) -> list[int] | None:
@@ -132,38 +115,43 @@ async def llm_judge(query: str, results: list[dict], k: int = 10) -> list[int] |
 async def run_eval(cases: list[dict] | None = None, cases_file: Path | None = None, mode: str = "auto", top_k: int = 10, judge: bool = False, verbose: bool = True) -> dict:
     from ..retrieval.orchestrator import Orchestrator, SearchRequest
 
-    cases = cases or load_cases(cases_file)
+    if top_k < 1:
+        raise ValueError("top_k must be positive")
+    cases = load_cases(cases_file) if cases is None else cases
     orch = Orchestrator.get()
     out_cases = []
-    agg = {"recall": 0.0, "mrr": 0.0, "ndcg": 0.0, "latency_ms": 0.0, "judge_ndcg": 0.0, "n": 0}
     for case in cases:
-        t = time.time()
+        start = time.monotonic()
+        providers: list[str] = []
+        failed = False
         try:
             resp = await orch.search(SearchRequest(query=case["query"], num_results=top_k, mode=mode, category=case.get("category"), language=case.get("language"), include_text=False, debug=True))
             results = resp.results
+            providers = resp.providers_used
             lat = resp.latency_ms
-        except Exception as e:  # noqa: BLE001
-            results, lat = [], 0
-            if verbose:
-                print(f"  ! {case['query']}: {e}")
-        m = evaluate_case(case, results, top_k)
-        jn = None
+        except Exception:  # noqa: BLE001 - a failed query is a measured miss
+            results, failed = [], True
+            lat = int((time.monotonic() - start) * 1000)
+        metrics = evaluate_case(case, results, top_k)
         if judge:
-            grades = await llm_judge(case["query"], results, top_k)
-            if grades:
-                gains = [min(3, max(0, g)) for g in grades]
-                dcg = sum((2**g - 1) / math.log2(i + 1) for i, g in enumerate(gains, 1))
-                idcg = sum((2**g - 1) / math.log2(i + 1) for i, g in enumerate(sorted(gains, reverse=True), 1))
-                jn = dcg / idcg if idcg else 0.0
-                m["judge_grades"] = grades
-        out_cases.append({"query": case["query"], "category": case.get("category"), **m, "judge_ndcg": jn, "latency_ms": lat, "providers": resp.providers_used if results else [], "wall_ms": int((time.time() - t) * 1000)})
-        agg["recall"] += m["recall"]; agg["mrr"] += m["mrr"]; agg["ndcg"] += m["ndcg"]; agg["latency_ms"] += lat; agg["n"] += 1
-        if jn is not None:
-            agg["judge_ndcg"] += jn
+            grades = await llm_judge(case["query"], results, top_k) if results else []
+            metrics["judge_direct_at_3"] = any(g == 3 for g in grades[:3]) if grades is not None else None
+            metrics["judge_grades"] = grades
+        out_cases.append({"query": case["query"], "category": case.get("category"), **metrics,
+                          "latency_ms": lat, "providers": providers, "failed": failed,
+                          "wall_ms": int((time.monotonic() - start) * 1000)})
         if verbose:
-            print(f"  {case['query'][:40]:40s} recall={m['recall']:.2f} mrr={m['mrr']:.2f} ndcg={m['ndcg']:.2f} {lat}ms")
-    n = max(1, agg["n"])
-    summary = {"mode": mode, "top_k": top_k, "n_cases": agg["n"], "recall": round(agg["recall"] / n, 4), "mrr": round(agg["mrr"] / n, 4), "ndcg": round(agg["ndcg"] / n, 4), "avg_latency_ms": int(agg["latency_ms"] / n)}
-    if judge and agg["judge_ndcg"] > 0:
-        summary["judge_ndcg"] = round(agg["judge_ndcg"] / n, 4)
+            print(f"  {case['query'][:40]:40s} hits={metrics['hits']} {lat}ms")
+    def mean(field: str) -> float | None:
+        values = [row[field] for row in out_cases if row.get(field) is not None]
+        return round(sum(values) / len(values), 4) if values else None
+
+    summary = {"metrics_version": 2, "mode": mode, "top_k": top_k, "n_cases": len(cases),
+               "n_reference_cases": sum(row["recall"] is not None for row in out_cases),
+               "n_domain_cases": sum(row["domain_hit_at_k"] is not None for row in out_cases),
+               "failures": sum(row["failed"] for row in out_cases),
+               "avg_latency_ms": int(mean("latency_ms") or 0),
+               **{name: mean(name) for name in ("recall", "mrr", "ndcg", "domain_hit_at_k")}}
+    if judge:
+        summary["judge_direct_at_3"] = mean("judge_direct_at_3")
     return {"summary": summary, "cases": out_cases, "timestamp": time.time()}

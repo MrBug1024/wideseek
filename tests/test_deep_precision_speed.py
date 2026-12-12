@@ -174,15 +174,21 @@ def test_discover_verified_clues_mines_full_company_alias_and_buried_links():
 
 async def test_auto_mode_runs_clue_driven_micro_excavation(monkeypatch):
     reset_settings()
+    from types import SimpleNamespace
+
     from wideseek.retrieval.orchestrator import Orchestrator, SearchRequest
 
     seen_queries: list[str] = []
+    providers = [SimpleNamespace(name="searxng"), SimpleNamespace(name="fixture_archive")]
+    monkeypatch.setattr(Orchestrator.get().registry, "for_query", lambda pq: providers)
 
     async def fake_gather(self, providers, pq, limit, pageno=1):
         seen_queries.append(pq.search_query)
         if "贵州人和致远数据服务有限责任公司" in pq.search_query:
+            assert {p.name for p in providers} == {"searxng", "fixture_archive"}
+            assert pq.literal_web_query is None
             return {
-                "searxng:duckduckgo": [
+                "fixture_archive": [
                     _hit(
                         "https://baike.baidu.com/item/%E6%B1%9F%E5%8D%97/60918421",
                         "江南（贵州人和致远数据服务有限责任公司党支部书记）_百度百科",

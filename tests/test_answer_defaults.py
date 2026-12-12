@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -42,7 +44,8 @@ def test_default_request_returns_json(monkeypatch, path: str) -> None:
     body = resp.json()
     assert body["answer"] == "answer text"
     assert body["model"] == "fake-model"
-    assert body["results"][0]["url"] == "https://example.com/"
+    assert body["citations"][0]["id"] == "1"
+    assert body["citations"][0]["url"] == body["results"][0]["url"] == "https://example.com/"
 
 
 def test_explicit_stream_true_still_streams(monkeypatch) -> None:
@@ -50,5 +53,6 @@ def test_explicit_stream_true_still_streams(monkeypatch) -> None:
     resp = TestClient(create_app()).post("/v1/answer", json={"query": "q", "stream": True})
     assert resp.status_code == 200
     assert resp.headers["content-type"].startswith("text/event-stream")
-    assert '"type": "results"' in resp.text
+    first = json.loads(resp.text.splitlines()[0].removeprefix("data: "))
+    assert first["type"] == "results" and first["citations"][0]["url"] == first["results"][0]["url"]
     assert '"type": "token"' in resp.text

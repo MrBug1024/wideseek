@@ -61,6 +61,15 @@ fix the finding, or add a narrow, commented ignore with the reason.
 | `wideseek/eval/` | golden-set evaluator |
 | `tests/` | pytest suite (no network; fixtures isolate `data/`) |
 
+## Search relevance
+
+Ground routing, scores, filtering, and highlights in query/document evidence, structured
+provider metadata, or reproducible statistics from corpora independent of the evaluations.
+Do not encode topic keywords, synonym lists, publisher reputations, or benchmark examples
+as production decisions in code, configuration, prompts, or generated assets. Document
+source revisions and transformations for any shipped linguistic data. Keep explicit API
+identifiers, provider wire formats, request constraints, and security checks intact.
+
 ## Working style
 
 - Conventional Commits, one focused change per commit; Python ≥ 3.12 typing.

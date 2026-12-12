@@ -21,7 +21,8 @@ from ..cache import cache_get, cache_set
 from ..http import fetch_json, get_client
 from ..keywords import content_terms, english_part, english_variant, is_chinese, web_query
 from ..models import ParsedQuery, SearchHit
-from ..utils import strip_html
+from ..net_guard import check_url_static
+from ..utils import strip_html, url_domain
 from .base import SearchProvider, to_iso_date
 
 log = logging.getLogger("wideseek.providers.deep_sources")
@@ -42,7 +43,7 @@ def _passes_anchor_precheck(pq: ParsedQuery, title: str, snippet: str, url: str 
         return True
     blob = f"{title} {snippet} {url}".lower()
     norm_blob = _NON_ALNUM_CJK_RE.sub("", blob)
-    matched = [d for d in spec.distinctive_terms if _anchor_matches_text(d, blob, norm_blob, spec.is_culinary_query)]
+    matched = [d for d in spec.distinctive_terms if _anchor_matches_text(d, blob, norm_blob)]
     if not matched:
         return False
     if len(spec.distinctive_terms) >= 2 and not spec.is_comparison_query and len(matched) == 1:
@@ -222,7 +223,7 @@ class PackageRegistryProvider(SearchProvider):
 
     async def _pypi_lookup(self, pkg_name: str) -> SearchHit | None:
         clean = re.sub(r"[^a-zA-Z0-9_.\-]", "", pkg_name).strip("-._").lower()
-        if len(clean) < 2 or clean in ("python", "pip", "install", "npm", "rust", "cargo", "sdk", "api", "cli"):
+        if len(clean) < 2:
             return None
         data = await fetch_json(
             f"https://pypi.org/pypi/{quote(clean)}/json",
@@ -347,23 +348,14 @@ class PackageRegistryProvider(SearchProvider):
         return out
 
     async def search(self, pq: ParsedQuery, limit: int) -> list[SearchHit]:
-        q_raw = f"{pq.original} {pq.search_query}"
         terms = content_terms(pq.search_query, 3) or content_terms(english_variant(pq.search_query), 3)
         if not terms:
             return []
         first_tok = terms.split()[0]
-        tasks: list[Any] = []
-        want_npm = bool(re.search(r"\b(npm|node|nodejs|typescript|javascript|react|vue|nextjs|vite|@[\w\-]+/[\w\-]+)\b", q_raw, re.I))
-        want_rust = bool(re.search(r"\b(rust|cargo|crate|crates|tokio|actix|axum)\b", q_raw, re.I))
-        want_py = bool(re.search(r"\b(pip|pypi|python|fastapi|pydantic|vllm|sglang|pytorch|langchain)\b", q_raw, re.I))
-        if want_npm:
-            tasks.append(self._npm_search(terms, min(limit, 4)))
-        if want_rust:
-            tasks.append(self._crates_search(terms, min(limit, 4)))
-        if want_py or not (want_npm or want_rust):
-            tasks.append(self._pypi_lookup(first_tok))
-        if not tasks:
-            return []
+        # Ask each registry for evidence. A package may exist in any ecosystem,
+        # including one the caller did not name. The provider deadline bounds fan-out.
+        tasks = (self._pypi_lookup(first_tok), self._npm_search(terms, min(limit, 4)),
+                 self._crates_search(terms, min(limit, 4)))
         res = await asyncio.gather(*tasks, return_exceptions=True)
         hits: list[SearchHit] = []
         for r in res:
@@ -404,7 +396,7 @@ class CrossRefProvider(SearchProvider):
         params: dict = {
             "query.bibliographic": q,
             "rows": min(limit, 10),
-            "select": "DOI,title,URL,abstract,author,published,is-referenced-by-count,container-title,link",
+            "select": "DOI,title,URL,abstract,author,published,is-referenced-by-count,container-title,resource",
         }
         if self.mailto:
             params["mailto"] = self.mailto
@@ -414,7 +406,7 @@ class CrossRefProvider(SearchProvider):
             headers={"User-Agent": _BOT_UA},
             timeout=self.timeout,
             retries=0,
-            cache_key=f"xref:v1:{q}:{limit}",
+            cache_key=f"xref:v2:{q}:{limit}",
             cache_ttl=3600 * 6,
         )
         items = ((data or {}).get("message") or {}).get("items") or []
@@ -427,11 +419,20 @@ class CrossRefProvider(SearchProvider):
             if not title or not doi:
                 continue
             url = f"https://doi.org/{doi}"
-            for lk in it.get("link") or []:
-                lu = (lk.get("URL") or "").strip()
-                if lu.startswith("http") and "api.crossref.org" not in lu and "syndication" not in lu:
-                    url = lu
-                    break
+            # resource.primary.URL is the publisher-deposited landing page. The
+            # resolver can negotiate a machine-readable metadata representation.
+            resource = it.get("resource")
+            primary = resource.get("primary") if isinstance(resource, dict) else None
+            landing = primary.get("URL") if isinstance(primary, dict) else None
+            if isinstance(landing, str):
+                try:
+                    landing = check_url_static(landing)
+                except ValueError:
+                    landing = None
+                if landing:
+                    host = url_domain(landing)
+                    if not pq.include_domains or any(host == d or host.endswith("." + d) for d in pq.include_domains):
+                        url = landing
             abstract = strip_html(it.get("abstract") or "").strip()
             cites = it.get("is-referenced-by-count") or 0
             containers = it.get("container-title") or []

@@ -17,7 +17,7 @@ from urllib.parse import quote
 
 from ..cache import cache_get, cache_set
 from ..http import fetch_json, get_client
-from ..keywords import content_terms, english_variant, web_query
+from ..keywords import content_terms, english_variant, web_english_variant, web_query
 from ..models import ParsedQuery, SearchHit, guess_category
 from ..utils import strip_html
 from .base import SearchProvider, to_iso_date
@@ -41,12 +41,33 @@ class SeznamProvider(SearchProvider):
     def __init__(self, timeout: float = 7.0):
         self.timeout = timeout
 
-    async def search(self, pq: ParsedQuery, limit: int) -> list[SearchHit]:
-        # Only run on primarily English/ASCII queries (Seznam defaults to Czech on CJK queries)
+    @staticmethod
+    def query_for(pq: ParsedQuery) -> str:
+        q = web_query(pq.search_query)
         if re.search(r"[\u4e00-\u9fff]", pq.search_query):
-            return []
-        q = web_query(pq.search_query, max_words=8)
+            # Only translate a mixed-script request when a literal anchor can
+            # travel to this index. Keep the identifying context with the name.
+            from ..retrieval.subject import lookup_subject
+
+            if not re.search(r"[A-Za-z0-9]{2,}", pq.search_query):
+                return ""
+            q = web_english_variant(pq.search_query)
+            subject = lookup_subject(pq.original)
+            if subject and not subject.in_query(q):
+                if subject.kind != "identifier":
+                    return ""
+                q = f"{subject.value} {q}".strip()
         if len(q) < 3:
+            return ""
+        sites = [f"site:{domain}" for domain in pq.include_domains]
+        if sites:
+            scope = " OR ".join(sites)
+            q += f" {scope}" if len(sites) == 1 else f" ({scope})"
+        return q
+
+    async def search(self, pq: ParsedQuery, limit: int) -> list[SearchHit]:
+        q = self.query_for(pq)
+        if not q:
             return []
         ck = "seznam:v1:" + hashlib.md5(f"{q}:{limit}".encode()).hexdigest()
         items = cache_get(ck)
@@ -92,16 +113,12 @@ class SeznamProvider(SearchProvider):
         from ..retrieval.quality import extract_query_anchors
 
         spec = extract_query_anchors(pq)
-        czech_re = re.compile(r"(\.cz(?:/|$)|^cz\.|\b(?:o nás|kontakt|úvod|stroje|společnost)\b)", re.I)
         hits: list[SearchHit] = []
         n = max(len(items), 1)
         for i, it in enumerate(items[:limit]):
             title = it["title"]
             url = it["url"]
             snip = it.get("snippet") or ""
-            # Reject Czech/Slovak spam pages leaking from Seznam on non-Czech queries
-            if czech_re.search(f"{url} {title}"):
-                continue
             # Require at least one distinctive non-generic anchor match (blocks Co./Ltd. spam)
             if spec.distinctive_terms:
                 blob = f"{title} {snip} {url}".lower()
@@ -141,7 +158,7 @@ class HuggingFaceProvider(SearchProvider):
                 break
         if not q:
             return []
-        is_ds = pq.category == "dataset" or bool(re.search(r"数据集|\bdatasets?\b|benchmark", pq.original, re.I))
+        is_ds = pq.category == "dataset" or "dataset" in pq.verticals
         kind = "datasets" if is_ds else "models"
         ck = f"hf:{kind}:" + hashlib.md5(f"{q}:{limit}".encode()).hexdigest()
         data = await fetch_json(
@@ -336,7 +353,7 @@ class WikimediaImagesProvider(SearchProvider):
         q = web_query(pq.search_query, max_words=6)
         if not q:
             return []
-        ck = "wmimg:v1:" + hashlib.md5(f"{q}:{limit}".encode()).hexdigest()
+        ck = "wmimg:v2:" + hashlib.md5(f"{q}:{limit}".encode()).hexdigest()
         data = await fetch_json(
             "https://commons.wikimedia.org/w/api.php",
             params={
@@ -346,7 +363,8 @@ class WikimediaImagesProvider(SearchProvider):
                 "gsrsearch": q,
                 "gsrlimit": min(limit, 8),
                 "prop": "imageinfo",
-                "iiprop": "url|size|mime",
+                "iiprop": "url|size|mime|extmetadata",
+                "iiextmetadatafilter": "ImageDescription",
                 "iiurlwidth": 640,
                 "format": "json",
             },
@@ -358,7 +376,7 @@ class WikimediaImagesProvider(SearchProvider):
         )
         pages = ((data or {}).get("query") or {}).get("pages") or {}
         hits: list[SearchHit] = []
-        items = list(pages.values())
+        items = sorted(pages.values(), key=lambda page: page.get("index", 0))
         n = max(len(items), 1)
         for i, p in enumerate(items[:limit]):
             ii_list = p.get("imageinfo") or []
@@ -368,7 +386,10 @@ class WikimediaImagesProvider(SearchProvider):
             mime = (ii.get("mime") or "").lower()
             if not mime.startswith("image/") or "svg" in mime:
                 continue
-            img_u = ii.get("thumburl") or ii.get("url") or ""
+            img_u = ii.get("url") or ii.get("thumburl") or ""
+            description = (ii.get("extmetadata") or {}).get("ImageDescription") or {}
+            raw = description.get("value") if isinstance(description, dict) else None
+            caption = strip_html(raw)[:400] if isinstance(raw, str) else ""
             page_u = ii.get("descriptionurl") or f"https://commons.wikimedia.org/wiki/{quote(p.get('title', ''))}"
             title = (p.get("title") or "").replace("File:", "").rsplit(".", 1)[0]
             if not img_u.startswith("http"):
@@ -377,7 +398,7 @@ class WikimediaImagesProvider(SearchProvider):
                 SearchHit(
                     url=page_u,
                     title=f"{title} - Wikimedia Commons"[:220],
-                    snippet=f"[Wikimedia Image {ii.get('width', '')}x{ii.get('height', '')}] {title}",
+                    snippet=caption or f"[Wikimedia Image {ii.get('width', '')}x{ii.get('height', '')}] {title}",
                     source="wikimedia_images",
                     score=1.0 - i / (n + 1),
                     rank=i,
@@ -387,7 +408,8 @@ class WikimediaImagesProvider(SearchProvider):
                             {
                                 "url": img_u,
                                 "thumb": ii.get("thumburl") or img_u,
-                                "alt": title[:140],
+                                **({"caption": caption, "evidence_origin": "page", "source_url": page_u}
+                                   if caption else {"alt": title[:140]}),
                                 "width": ii.get("width"),
                                 "height": ii.get("height"),
                                 "type": "image_search",

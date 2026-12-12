@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>WideSeek · Search & Data Infrastructure for AI Agents</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
-  <link rel="stylesheet" href="/ui/style.css?v=20261208d" />
+  <link rel="stylesheet" href="/ui/style.css?v=20261212b" />
   <link rel="stylesheet" href="/ui/landing.css?v=20261208d" />
   <link rel="stylesheet" href="/ui/docs.css?v=20261208d" />
 </head>
@@ -752,21 +752,9 @@
               <summary><span>Advanced search filters</span><span class="muted">▾</span></summary>
               <div class="pg-acc-body">
                 <div>
-                  <label class="muted" style="display:block;margin-bottom:4px">Result category</label>
+                  <label for="pgCategory" class="muted" style="display:block;margin-bottom:4px">Result category</label>
                   <select id="pgCategory" class="field-input btn-full">
-                    <option value="">Auto (All 26 categories)</option>
-                    <option value="research paper">Research paper</option>
-                    <option value="github">GitHub / Code</option>
-                    <option value="documentation">Official documentation</option>
-                    <option value="news">News</option>
-                    <option value="company">Company</option>
-                    <option value="people">People / Profile</option>
-                    <option value="finance">Financial report</option>
-                    <option value="medical">Medical / Clinical</option>
-                    <option value="legal">Legal &amp; Regulatory</option>
-                    <option value="dataset">Dataset / Model</option>
-                    <option value="social">Community / Forum</option>
-                    <option value="encyclopedia">Encyclopedia</option>
+                    <option value="">Auto</option>
                   </select>
                 </div>
                 <div>
@@ -981,14 +969,9 @@
                 <label class="switch-row"><span>OpenAI <code>/v1/chat/completions</code></span><input type="checkbox" id="ansOpenAiCompat" /></label>
                 <label class="switch-row"><span>Stream response (SSE)</span><input type="checkbox" id="ansStream" checked /></label>
                 <div>
-                  <label class="muted" style="display:block;margin-bottom:4px">Category filter</label>
+                  <label for="ansCategory" class="muted" style="display:block;margin-bottom:4px">Category filter</label>
                   <select id="ansCategory" class="field-input btn-full">
                     <option value="">Auto</option>
-                    <option value="research paper">Research paper</option>
-                    <option value="github">GitHub</option>
-                    <option value="documentation">Documentation</option>
-                    <option value="news">News</option>
-                    <option value="finance">Finance</option>
                   </select>
                 </div>
                 <div>
@@ -1598,6 +1581,6 @@
 
 <script src="/ui/landing.js?v=20261208d"></script>
 <script src="/ui/docs.js?v=20261208d"></script>
-<script src="/ui/app.js?v=20261208d"></script>
+<script src="/ui/app.js?v=20261212b"></script>
 </body>
 </html>

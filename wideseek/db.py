@@ -323,9 +323,11 @@ class ConsoleDB:
             row = self._conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
             return self._row_to_user(row)
 
-    def list_members(self) -> list[dict[str, Any]]:
+    def list_members(self, *, team_id: str) -> list[dict[str, Any]]:
         with self._lock:
-            rows = self._conn.execute("SELECT * FROM users ORDER BY last_login_at DESC").fetchall()
+            rows = self._conn.execute(
+                "SELECT * FROM users WHERE team_id = ? ORDER BY last_login_at DESC", (team_id,)
+            ).fetchall()
             return [self._row_to_user(r) for r in rows if r is not None]  # type: ignore[misc]
 
     def update_user_team(self, user_id: str, *, team_name: str) -> dict[str, Any] | None:
@@ -467,52 +469,35 @@ class ConsoleDB:
         resp_str = sanitize_payload(response_payload, max_chars=32000) if response_payload is not None else None
         q_clean = (query_text or "").strip()[:320] or None
 
-        with self._lock:
-            if self._conn.execute("SELECT 1 FROM request_logs WHERE request_id = ?", (rid,)).fetchone():
-                rid = "req_" + uuid.uuid4().hex[:16]
+        with self._lock, self._conn:
             if user_id and not member_name:
                 urow = self._conn.execute("SELECT name, username FROM users WHERE id = ?", (user_id,)).fetchone()
                 if urow:
                     member_name = urow["name"] or urow["username"]
-            self._conn.execute(
-                """
-                INSERT OR REPLACE INTO request_logs (
+            # Cached searches may return the same ID to different workers and owners.
+            insert = """
+                INSERT INTO request_logs (
                     request_id, ts, day, user_id, member_name, api_key_id, api_key_name,
                     source, endpoint_group, path, method, status_code, latency_ms, cost_usd,
                     query_text, search_type, results_count, ip_range, error_text,
                     request_json, response_json
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    rid,
-                    now_f,
-                    day_str,
-                    user_id,
-                    member_name,
-                    api_key_id,
-                    api_key_name,
-                    source,
-                    endpoint_group,
-                    path,
-                    method.upper(),
-                    int(status_code),
-                    max(0, int(latency_ms)),
-                    eff_cost,
-                    q_clean,
-                    (search_type or "auto").lower(),
-                    max(0, int(results_count)),
-                    mask_ip_range(client_ip),
-                    (error_text or "")[:400] or None,
-                    req_str,
-                    resp_str,
-                ),
+                ON CONFLICT(request_id) DO NOTHING
+            """
+            values = (
+                now_f, day_str, user_id, member_name, api_key_id, api_key_name, source,
+                endpoint_group, path, method.upper(), int(status_code), max(0, int(latency_ms)),
+                eff_cost, q_clean, (search_type or "auto").lower(), max(0, int(results_count)),
+                mask_ip_range(client_ip), (error_text or "")[:400] or None, req_str, resp_str,
             )
-            self._conn.commit()
+            while self._conn.execute(insert, (rid, *values)).rowcount == 0:
+                rid = "req_" + uuid.uuid4().hex[:16]
         return rid
 
     def query_requests(
         self,
         *,
+        owner_id: str,
         window: str = "30d",
         start_ts: float | None = None,
         end_ts: float | None = None,
@@ -535,8 +520,8 @@ class ConsoleDB:
             "30d": 30 * 86400,
             "90d": 90 * 86400,
         }
-        clauses: list[str] = []
-        params: list[Any] = []
+        clauses = ["user_id = ?"]
+        params: list[Any] = [owner_id]
 
         if start_ts is not None:
             clauses.append("ts >= ?")
@@ -604,11 +589,11 @@ class ConsoleDB:
 
         return {"total": int(total), "items": [dict(r) for r in rows]}
 
-    def get_request_detail(self, request_id: str) -> dict[str, Any] | None:
+    def get_request_detail(self, request_id: str, *, owner_id: str) -> dict[str, Any] | None:
         with self._lock:
             row = self._conn.execute(
-                "SELECT * FROM request_logs WHERE request_id = ?",
-                (request_id,),
+                "SELECT * FROM request_logs WHERE request_id = ? AND user_id = ?",
+                (request_id, owner_id),
             ).fetchone()
         if not row:
             return None
@@ -628,6 +613,7 @@ class ConsoleDB:
     def query_usage(
         self,
         *,
+        owner_id: str,
         start_date: str | None = None,
         end_date: str | None = None,
         endpoint: str | None = None,
@@ -651,8 +637,8 @@ class ConsoleDB:
         start_str = start_d.isoformat()
         end_str = end_d.isoformat()
 
-        clauses = ["day >= ?", "day <= ?"]
-        params: list[Any] = [start_str, end_str]
+        clauses = ["user_id = ?", "day >= ?", "day <= ?"]
+        params: list[Any] = [owner_id, start_str, end_str]
         if endpoint and endpoint not in ("all", ""):
             clauses.append("endpoint_group = ?")
             params.append(endpoint.lower())
